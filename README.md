@@ -56,7 +56,15 @@ Measured on the tested ThinkPad with the default prompt, offline. Output token I
 
 **Time to first token.** Shared weights load in parallel before the prompt runs (about 5.5 s), and prefill handles every prompt token of a layer together. Load plus first token fell from 15.0 to 16.7 s to 9.6 to 9.9 s. `--prefill seq` keeps the 0.6 token-by-token path.
 
-**Decode speed against GPU hit rate.** `--dense linear --dense-bits 8` moves the linear-attention projection matrices from NumPy to the GPU as INT8. Decode rose from 1.12 to 1.50 tokens/s. Those matrices take GPU memory from the expert cache, so slots fell from 1,945 to 1,128 and GPU hits from 73.62% to 53.43%. Quantized shared matrices also change a few routes, so a prompt cached by an earlier run may fetch some experts again. The default stays `--dense none`. `--cap 0` gives all free GPU memory to expert slots.
+**Decode speed against GPU hit rate.** `--dense linear` moves the linear-attention projection matrices from NumPy to the GPU, packed to INT4 or INT8 (`--dense-bits`). Those matrices take GPU memory from the expert cache. Medians of three runs each:
+
+| Configuration | Expert slots | Decode tokens/s | First token (s) | Load (s) | Decode GPU hits | Expert MB/token |
+|---|---:|---:|---:|---:|---:|---:|
+| `--cap 0` | 1,945 | 1.10 | 4.03 | 5.29 | 73.62% | 211.6 |
+| `--cap 0 --dense linear` | 1,490 | 1.49 | 2.85 | 3.45 | 61.59% | 308.1 |
+| `--cap 0 --dense linear --dense-bits 8` | 1,128 | 1.48 | 2.83 | 3.53 | 53.43% | 373.6 |
+
+Packed shared matrices differ from BF16 by about 4% of the output norm at INT4 and 0.2% at INT8. They changed a few routes on this prompt, so a prompt cached by an earlier run may fetch some experts again. Moving the attention projections as well (`--dense all`) was slower than `linear`. The default stays `--dense none` with 1,920 slots.
 
 Every step records seconds for `read`, `pack`, `upload`, `gpu`, `dense`, `head` and `cpu`. Packed experts live in one append-only file, `experts.pack`; experts saved one file each by 0.6 are adopted on the first run.
 

@@ -39,14 +39,10 @@ def one(stamp,name,prompt,online,mode,tokens,extra=(),env=None):
         decode_tps=a['decode_tps'],decode_stages_per_token=decode,gpu_hit_pct=a['vram_pct'],
         upload_MB_per_token=a['uploaded_MB_per_step'],slots=d['capacity'],dense_check=d.get('dense_check',{}),
         top1=[r['top5_logits'][0] for r in d['rows']],margin=[r['top5_logits'][0]-r['top5_logits'][1] for r in d['rows']],packs=a['pack_count'],tokens=d['tokens'],text=d['text'])
-# Quantized shared matrices change some routes, so those runs may fetch experts. The limit keeps that to about 2 GB each.
-LIMIT={'RLP_MAX_FETCH':'300'}
-SWEEP=[('slots-all',['--cap','0'],False,{}),
-    ('threads6',['--cap','0'],False,{'OPENBLAS_NUM_THREADS':'6','OMP_NUM_THREADS':'6'}),
-    ('threads12',['--cap','0'],False,{'OPENBLAS_NUM_THREADS':'12','OMP_NUM_THREADS':'12'}),
-    ('in-int8',['--cap','0','--dense','in','--dense-bits','8'],True,LIMIT),
-    ('linear-int8',['--cap','0','--dense','linear','--dense-bits','8'],True,LIMIT),
-    ('in-int4',['--cap','0','--dense','in'],True,LIMIT)]
+# Quantized shared matrices change some routes, so the first pass may fetch experts. The limit keeps that to about 2 GB a run.
+# Three passes each, because single runs on a laptop in use varied by a quarter.
+SWEEP=[(f'{n}-{i}',e,True,{'RLP_MAX_FETCH':'300'}) for i in (1,2,3) for n,e in (('slots-all',['--cap','0']),
+    ('linear-int4',['--cap','0','--dense','linear']),('linear-int8',['--cap','0','--dense','linear','--dense-bits','8']))]
 def sweep(stamp,tokens):
     """GPU memory split between expert slots and shared matrices, default prompt, offline."""
     rows=[]
