@@ -212,6 +212,33 @@ if __name__=='__main__':
     run.STORE.close()
     print(f'shared matrices through the packed path: batch and single-token agree; INT8 against FP32 after 4 layers {gap:.4f}')
 
+    # Prefill while typing: chunked feeding with a correction in the middle must end in the same state as one pass at Enter.
+    from session import Session
+    class Chars:
+        def encode(self,t):return type('R',(),dict(ids=[ord(ch)%VOCAB for ch in t]))
+    run.STORE=Store(QDIR,PACKED,reserve=0)
+    with ThreadPoolExecutor(10) as th:
+        final='ab cd ef'
+        one=Session(Emulated(th,240,100),Chars())
+        ref=one.finish(final)
+        one.pool.warm(300)
+        assert len(one.pool.host)==300
+        s=Session(Emulated(th,240,100),Chars())
+        fed=[]
+        for typed in ('a','ab ','ab c','ab cx ','ab cx e','ab cd ','ab cd e','ab cd ef'):
+            fed.append(s.advance(typed,budget=3))
+        assert s.rollbacks==1 and s.wasted>0 and sum(fed)>0,(s.rollbacks,s.wasted,fed)
+        ahead=len(s.fed)
+        got=s.finish(final)
+        assert 0<ahead<len(final) and s.fed==one.fed
+        gap=float(np.abs(got-ref).max()/np.abs(ref).max())
+        assert gap<1e-4 and got.argmax()==ref.argmax(),gap
+        assert list(s.generate(got,2))==list(one.generate(ref,2))
+        del one,s
+        gc.collect()
+    run.STORE.close()
+    print(f'typing with a correction: {ahead} of {len(final)} tokens ran before Enter, logits match one pass to {gap:.1e}')
+
     # 3. The command-line path and the benchmark's own bookkeeping, with the run executed in-process.
     import bench
     class Tok:

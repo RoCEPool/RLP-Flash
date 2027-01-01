@@ -64,14 +64,38 @@ def sweep(stamp,tokens):
         Path(f'sweep-{stamp}.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False),encoding='utf-8')
         Path(f'sweep-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     print('\n'.join(lines))
+def typing(stamp,tokens):
+    """First token after Enter: whole prompt at Enter, the same with the expert pack in RAM, and prefill while typing."""
+    import statistics
+    rows={}
+    for i in (1,2,3):
+        for name,extra in (('enter-disk',['--mode','enter','--no-warm']),('enter',['--mode','enter']),('typing',['--mode','typing'])):
+            tag=f'typed-{stamp}-{name}-{i}'
+            print('running',tag,flush=True)
+            with open(tag+'.log','w',encoding='utf-8') as log:
+                code=subprocess.call([sys.executable,'-B','typed.py','--tag',tag,'--tokens',str(tokens)]+extra,stdout=log,stderr=subprocess.STDOUT)
+            if code:raise RuntimeError(f'{tag} failed, see {tag}.log')
+            rows.setdefault(name,[]).append(load(tag))
+    lines=['| Mode | Prompt tokens run before Enter | First token after Enter (s), three runs | Median | Decode tokens/s | Startup: weights + pack into RAM (s) | Same tokens |','|---|---:|---|---:|---:|---:|---|']
+    base=rows['enter-disk'][0]['tokens']
+    for name,v in rows.items():
+        t=[r['first_token_after_enter'] for r in v]
+        lines.append(f"| {name} | {v[0]['fed_before_enter']} of {v[0]['prompt_tokens']} | {', '.join(f'{x:.2f}' for x in t)} | {statistics.median(t):.2f} | "
+            f"{statistics.median(r['decode_tps'] for r in v):.2f} | {statistics.median(r['load_seconds']+r.get('warm_seconds',0) for r in v):.1f} | {'yes' if all(r['tokens']==base for r in v) else 'NO'} |")
+    Path(f'typed-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    print('\n'.join(lines))
 if __name__=='__main__':
     ap=argparse.ArgumentParser()
     ap.add_argument('--long',action='store_true')
     ap.add_argument('--base',action='store_true',help='default prompt only, offline, no downloads')
     ap.add_argument('--tokens',type=int,default=12)
+    ap.add_argument('--typing',action='store_true',help='first token after Enter with and without prefill while typing')
     ap.add_argument('--sweep',action='store_true',help='compare GPU memory splits instead of prefill modes')
     args=ap.parse_args()
     stamp=time.strftime('%Y%m%d-%H%M%S')
+    if args.typing:
+        typing(stamp,args.tokens)
+        raise SystemExit
     if args.sweep:
         sweep(stamp,args.tokens)
         raise SystemExit

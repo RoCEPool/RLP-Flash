@@ -132,6 +132,22 @@ class Next:
         x=x+weights@out+sig(w('shared_expert_gate')@u)*shared
         if not np.isfinite(x).all():raise ArithmeticError(l)
         return x
+    def forward(self,x,log=None):
+        """Run the new tokens in x through every layer on top of the state left by earlier tokens."""
+        for l in range(48):
+            if self.batch and len(x)>1:x=self.layer_batch(l,x)
+            else:x=np.stack([self.layer(l,t) for t in x])
+            if log and l%4==3:log(l)
+        return x
+    def logits(self,h):return get('lm_head.weight')@norm(h,get('model.norm.weight'))
+    def snapshot(self):
+        """State after the tokens seen so far. Attention keys and values only grow, so their length is enough."""
+        return len(self.kv[3]),self.conv.copy(),self.state.copy()
+    def restore(self,snap):
+        n,conv,state=snap
+        self.conv[:]=conv
+        self.state[:]=state
+        for kv in self.kv:del kv[n:]
     def generate(self,ids,n,tag,tokenizer):
         pool=self.pool
         load=preload(pool.threads,self.dense.at if self.dense else ())
@@ -148,11 +164,7 @@ class Next:
             spent=pool.seconds.copy()
             shared=self.dense.seconds if self.dense else 0
             tick=time.perf_counter()
-            for l in range(48):
-                if self.batch and len(x)>1:x=self.layer_batch(l,x)
-                else:x=np.stack([self.layer(l,t) for t in x])
-                if l%4==3:
-                    print('step',i,'layer',l+1,dict(pool.stats),'seconds',round(time.perf_counter()-tick,2),flush=True)
+            x=self.forward(x,lambda l:print('step',i,'layer',l+1,dict(pool.stats),'seconds',round(time.perf_counter()-tick,2),flush=True))
             mark=time.perf_counter()
             logits=head@norm(x[-1],get('model.norm.weight'))
             token=int(logits.argmax())

@@ -66,6 +66,16 @@ Measured on the tested ThinkPad with the default prompt, offline. Output token I
 
 Packed shared matrices differ from BF16 by about 4% of the output norm at INT4 and 0.2% at INT8. They changed a few routes on this prompt, so a prompt cached by an earlier run may fetch some experts again. Moving the attention projections as well (`--dense all`) was slower than `linear`. The default stays `--dense none` with 1,920 slots.
 
+**Prefill while typing.** `python chat.py` is an interactive mode. Weights, the GPU pool and the expert pack load before the first prompt, and the part of the prompt that will not change runs while the rest is still being typed. A correction rolls the state back to a snapshot. With the default prompt replayed at five characters a second, three runs each:
+
+| Mode | Prompt tokens run before Enter | First token after Enter (s) | Median |
+|---|---:|---|---:|
+| Whole prompt at Enter, experts read from disk | 0 of 5 | 2.76, 2.78, 2.95 | 2.78 |
+| Whole prompt at Enter, expert pack in RAM | 0 of 5 | 2.33, 2.43, 2.55 | 2.43 |
+| Prefill while typing, expert pack in RAM | 4 of 5 | 0.74, 0.84, 1.22 | 0.84 |
+
+These rows use `--dense linear` and exclude startup (about 5 s). Keeping the pack in RAM also raised decode from 1.40 to 1.54 tokens/s. `chat.py` stays offline unless started with `--online`, and says so when a prompt needs experts that are not cached. `bench.py --typing` reproduces the table.
+
 Every step records seconds for `read`, `pack`, `upload`, `gpu`, `dense`, `head` and `cpu`. Packed experts live in one append-only file, `experts.pack`; experts saved one file each by 0.6 are adopted on the first run.
 
 `python tests/test_prefill.py` checks both prefill paths, eviction and the packed shared-matrix path on synthetic weights without a GPU. On the laptop, `& $py bench.py --base` compares the prefill paths, `& $py bench.py --sweep` compares GPU memory splits, and `& $py diag.py` checks the shared-matrix kernels against NumPy.
