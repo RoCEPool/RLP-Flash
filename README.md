@@ -50,6 +50,16 @@ Run these commands from the same directory after the default prompt has complete
 
 Use a unique tag for each custom run, for example `& $py run.py --online --tag custom1 --prompt "Explain gravity" --tokens 32`. Reports and traces are written under `src`. The default cache is `~/.cache/rlp/9c7f2fbe`. The host pool holds up to 4,096 packed experts.
 
+## 0.7 work in progress: time to first token
+
+This branch changes prefill. It has passed the GPU-free test below and has not yet been timed on the ThinkPad.
+
+- **Batch prefill.** Each layer handles every prompt token before the next layer starts. Shared weights are read once per prompt, and the routed experts of up to 64 tokens run in one kernel launch. `--prefill seq` keeps the 0.6 token-by-token path for comparison.
+- **Expert pack.** Packed experts live in one append-only file, `experts.pack`, read through one handle per thread. Experts saved one file each by 0.6 are adopted on the first run and left in place.
+- **Stage timings.** Every step records seconds for `read`, `pack`, `upload`, `gpu`, `head` and `cpu`.
+
+`python tests/test_prefill.py` compares both prefill paths on synthetic weights with the CUDA calls emulated in NumPy: same tokens, same routes, and the auditor accepts both traces. On the laptop, `& $py bench.py` runs the default prompt through both paths twice, then three more prompts online, and writes one table. Add `--long` for a long passage, which downloads many more experts.
+
 ## Implementation
 
 - [Loader](src/source.py) and [cache](src/cache.py) fetch selected byte ranges.

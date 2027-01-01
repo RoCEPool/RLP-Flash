@@ -53,8 +53,10 @@ extern "C" __global__ void experts(const byte* pool,const int* ids,const float* 
         float s=dot4(a,i*512,x+t*512,512);
         if(threadIdx.x%32==0)y[t*2048+i]=s;
     }else{
-        float g=dot4(a,1048576+i*2048,x,2048);
-        float u=dot4(a,2097152+i*2048,x,2048);
+        // Ten experts share one token. Tokens of a batch are 2048 floats apart.
+        const float* v=x+(t/10)*2048;
+        float g=dot4(a,1048576+i*2048,v,2048);
+        float u=dot4(a,2097152+i*2048,v,2048);
         if(threadIdx.x%32==0)y[t*512+i]=u*g/(1.f+expf(-g));
     }
 }

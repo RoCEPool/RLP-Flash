@@ -15,16 +15,19 @@ def soft(x):
     return v/v.sum(axis=-1,keepdims=True)
 def unit(x):return x/np.sqrt((x*x).sum(-1,keepdims=True)+1e-6)
 class Next:
-    def __init__(self,pool):
+    def __init__(self,pool,batch=True):
         self.pool=pool
+        self.batch=batch
         self.conv=np.zeros((48,8192,4),np.float32)
         self.state=np.zeros((48,32,128,128),np.float32)
         self.kv=[[] for _ in range(48)]
         self.routes=[]
     def linear(self,l,x,p):
         def w(k):return get(p+'linear_attn.'+k)
-        q,k,v,z=np.split((w('in_proj_qkvz.weight')@x).reshape(16,-1),[128,256,512],1)
-        b,a=np.split((w('in_proj_ba.weight')@x).reshape(16,4),2,1)
+        return w('out_proj.weight')@self.recur(l,w('in_proj_qkvz.weight')@x,w('in_proj_ba.weight')@x,w)
+    def recur(self,l,qkvz,ba,w):
+        q,k,v,z=np.split(qkvz.reshape(16,-1),[128,256,512],1)
+        b,a=np.split(ba.reshape(16,4),2,1)
         c=self.conv[l]
         c[:,:3]=c[:,1:].copy()
         c[:,3]=np.concatenate([q.ravel(),k.ravel(),v.ravel()])
@@ -37,7 +40,54 @@ class Next:
         state+=k[:,:,None]*delta[:,None,:]
         y=np.einsum('hij,hi->hj',state,q)*np.float32(128**-.5)
         y=y/np.sqrt(np.mean(y*y,axis=-1,keepdims=True)+1e-6)*w('norm.weight')*silu(z.reshape(32,128))
-        return w('out_proj.weight')@y.ravel()
+        return y.ravel()
+    def linear_batch(self,l,x,p):
+        def w(k):return get(p+'linear_attn.'+k)
+        qkvz=x@w('in_proj_qkvz.weight').T
+        ba=x@w('in_proj_ba.weight').T
+        y=np.stack([self.recur(l,a,b,w) for a,b in zip(qkvz,ba)])
+        return y@w('out_proj.weight').T
+    def attention_batch(self,l,x,p):
+        def w(k):return get(p+'self_attn.'+k+'.weight')
+        n,old=len(x),len(self.kv[l])
+        q,g=np.split((x@w('q_proj').T).reshape(n,16,512),2,axis=2)
+        k=(x@w('k_proj').T).reshape(n,2,256)
+        v=(x@w('v_proj').T).reshape(n,2,256)
+        t=(old+np.arange(n,dtype=np.float32))[:,None,None]*(10000000.**(-np.arange(32,dtype=np.float32)/32))
+        def rope(y):
+            a,b=y[...,:32].copy(),y[...,32:64].copy()
+            y[...,:32]=a*np.cos(t)-b*np.sin(t)
+            y[...,32:64]=b*np.cos(t)+a*np.sin(t)
+            return y
+        q=rope(norm(q,w('q_norm'))).reshape(n,2,8,256)
+        k=rope(norm(k,w('k_norm')))
+        self.kv[l].extend(zip(k,v))
+        keys,vals=np.array(self.kv[l]).transpose(1,0,2,3)
+        y=np.empty((n,2,8,256),np.float32)
+        for a in range(0,n,256):
+            m=min(n,a+256)-a
+            # Token i attends to positions 0..old+i.
+            hide=np.arange(len(keys))[None,:]>(old+a+np.arange(m))[:,None]
+            for h in range(2):
+                s=(q[a:a+m,h].reshape(m*8,256)@keys[:,h].T).reshape(m,8,-1)/16
+                s[np.broadcast_to(hide[:,None,:],s.shape)]=-np.inf
+                y[a:a+m,h]=(soft(s).reshape(m*8,-1)@vals[:,h]).reshape(m,8,256)
+        return (y.reshape(n,16,256)*sig(g)).reshape(n,-1)@w('o_proj').T
+    def layer_batch(self,l,x):
+        """All prompt tokens of one layer. Each weight matrix is read once for the whole prompt."""
+        p=f'model.layers.{l}.'
+        u=norm(x,get(p+'input_layernorm.weight'))
+        x=x+(self.attention_batch(l,u,p) if (l+1)%4==0 else self.linear_batch(l,u,p))
+        u=norm(x,get(p+'post_attention_layernorm.weight'))
+        def w(k):return get(p+'mlp.'+k+'.weight')
+        r=u@w('gate').T
+        ids=np.argsort(-r,axis=1)[:,:10]
+        weights=soft(np.take_along_axis(r,ids,1))
+        out=self.pool.step_batch(l,ids,np.ascontiguousarray(u,np.float32))
+        shared=(silu(u@w('shared_expert.gate_proj').T)*(u@w('shared_expert.up_proj').T))@w('shared_expert.down_proj').T
+        x=x+np.einsum('te,ted->td',weights,out)+sig(u@w('shared_expert_gate').reshape(-1))[:,None]*shared
+        if not np.isfinite(x).all():raise ArithmeticError(l)
+        return x.astype(np.float32,copy=False)
     def attention(self,l,x,p):
         def w(k):return get(p+'self_attn.'+k+'.weight')
         q,g=np.split((w('q_proj')@x).reshape(16,512),2,axis=1)
@@ -79,16 +129,24 @@ class Next:
         rows=[]
         for i in range(n):
             before=pool.stats.copy()
+            spent=pool.seconds.copy()
             tick=time.perf_counter()
             for l in range(48):
-                x=np.stack([self.layer(l,t) for t in x])
+                if self.batch and len(x)>1:x=self.layer_batch(l,x)
+                else:x=np.stack([self.layer(l,t) for t in x])
                 if l%4==3:
                     print('step',i,'layer',l+1,dict(pool.stats),'seconds',round(time.perf_counter()-tick,2),flush=True)
+            mark=time.perf_counter()
             logits=head@norm(x[-1],get('model.norm.weight'))
             token=int(logits.argmax())
             result.append(token)
-            row=dict(step=i,token=token,seconds=time.perf_counter()-tick,requests=dict(pool.stats-before),
-                     top5=np.argsort(-logits)[:5].tolist())
+            seconds=time.perf_counter()-tick
+            # Where the step went. cpu is attention, routing and shared experts: the step minus the other stages.
+            stages={k:pool.seconds[k]-spent[k] for k in ('read','pack','upload','gpu')}
+            stages['head']=time.perf_counter()-mark
+            stages['cpu']=seconds-sum(stages.values())
+            row=dict(step=i,token=token,seconds=seconds,requests=dict(pool.stats-before),
+                     top5=np.argsort(-logits)[:5].tolist(),stages=stages)
             rows.append(row)
             report=dict(gpu=pool.g.name,capacity=pool.capacity,dram_slots=pool.limit,model_bytes=sum(m[2] for m in meta.values()),
                 prompt=ids,tokens=result,text=tokenizer.decode(result),rows=rows,elapsed=time.perf_counter()-start)
