@@ -36,10 +36,6 @@ def metrics(tag):
                 local_pct=100-total['network']*100/req,
                 within_run_repeat_pct=total['repeat']*100/req,
                 ttft=data['rows'][0]['seconds'],decode_tps=(len(rows)-1)/seconds,
-                uploaded_MB_per_step=6.291456*(req-total['gpu'])/(len(rows)-1),
+                uploaded_MB_per_step=1.671168*(req-total['gpu'])/(len(rows)-1),
                 total_s=data['elapsed'],text=data['text'])
-if __name__=='__main__':
-    report=[metrics(s) for s in ('cold','local','warm','ram12')]
-    assert len({r['text'] for r in report})==1
-    print(json.dumps(report,indent=2))
-    Path('summary.json').write_text(json.dumps(report,indent=2))
+

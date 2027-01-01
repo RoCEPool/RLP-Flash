@@ -1,0 +1,31 @@
+name: Publish RLP-Flash 0.6.0
+on:
+  push:
+    branches: [main]
+    paths: [RELEASE.md]
+permissions:
+  contents: read
+jobs:
+  release:
+    if: github.repository == 'RoCEPool/RLP-Flash' && github.event.before == '046debec9d2032fc2677b231d7721e1c99806bb7'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the exact public revision
+        run: |
+          git init -q
+          git fetch --depth=1 https://github.com/RoCEPool/RLP-Flash.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify all six traces and package source
+        run: |
+          python3 -B verify.py
+          git archive --format=zip --prefix=RLP-Flash-0.6.0/ -o RLP-Flash-0.6.0.zip HEAD
+          sha256sum RLP-Flash-0.6.0.zip > SHA256SUMS
+      - name: Publish the stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.6.0 RLP-Flash-0.6.0.zip SHA256SUMS reports/benchmark-en.md reports/benchmark-ja.md --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "RLP-Flash 0.6.0 | INT4 GPU expert caching" --notes-file RELEASE.md --latest

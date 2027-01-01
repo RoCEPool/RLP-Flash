@@ -1,14 +1,13 @@
-# Run from the repository after materializing the model cache.
+param([ValidateRange(64,1920)][int]$Slots=1920,[ValidateRange(0,300)][int]$Bonus=100)
 $ErrorActionPreference='Stop'
 Push-Location $PSScriptRoot
-$old=$env:RLP_OFFLINE
 try {
-    $env:RLP_OFFLINE='1'
     $py=if(Test-Path '../.venv/Scripts/python.exe'){'../.venv/Scripts/python.exe'}else{'python.exe'}
     $tag='replay-'+(Get-Date -Format yyyyMMdd-HHmmss)
-    & $py -B replay.py $tag
-    if($LASTEXITCODE){throw 'Failed to reproduce offline'}
+    & $py -B run.py --tag $tag --cap $Slots --bonus $Bonus
+    if($LASTEXITCODE){throw 'Inference failed'}
+    & $py -B -c "from audit import audit;import sys;print(audit(sys.argv[1]))" $tag
+    if($LASTEXITCODE){throw 'Audit failed'}
 } finally {
-    $env:RLP_OFFLINE=$old
     Pop-Location
 }

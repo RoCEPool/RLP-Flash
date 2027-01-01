@@ -31,50 +31,7 @@ def retrieve(k):
     save(file,b)
     return b,'network'
 
-class ExpertPool:
-    def __init__(self,threads,ram_gib=24):
-        self.threads=threads
-        self.g=g=GPU()
-        self.capacity=min(480,(g.free()-300*M)//E)
-        if self.capacity<48:raise MemoryError()
-        self.base=g.alloc(self.capacity*E)
-        self.host=OrderedDict()
-        self.limit=int(ram_gib*1024//6)
-        self.gcache=OrderedDict()
-        self.stats=Counter()
-        self.trace=[]
-        self.ids=g.alloc(40)
-        self.tmp=g.alloc(10*512*4)
-        (ROOT/'experts').mkdir(exist_ok=True)
-    def close(self):self.g.call('cuCtxDestroy_v2',self.g.ctx)
-    def step(self,l,selected,x):
-        keys=[l*512+int(i) for i in selected]
-        assert len(set(keys))==10
-        jobs={}
-        slots=[]
-        sources=[]
-        for k in keys:
-            if k in self.gcache:self.gcache.move_to_end(k)
-            if k in self.host:self.host.move_to_end(k)
-            if k not in self.host and k not in self.gcache:jobs[k]=self.threads.submit(retrieve,k)
-        for k in keys:
-            if k in self.gcache:src='gpu'
-            else:
-                if k in jobs:
-                    b,src=jobs[k].result()
-                    if len(self.host)>=self.limit:self.host.popitem(last=False)
-                    self.host[k]=b
-                else:src='dram'
-                if len(self.gcache)==self.capacity:_,slot=self.gcache.popitem(last=False)
-                else:slot=len(self.gcache)
-                self.gcache[k]=slot
-                self.g.call('cuMemcpyHtoD_v2',P(self.base+slot*E),c.c_char_p(self.host[k]),S(E))
-            self.stats[src]+=1
-            sources.append(src)
-            slots.append(self.gcache[k])
-        self.trace.append([keys,sources])
-        return self.execute(x,slots)
-    def execute(self,x,slots):
+def execute(self,x,slots):
         g=self.g
         x=np.ascontiguousarray(x,np.float32)
         out=np.empty((10,2048),np.float32)
@@ -85,3 +42,4 @@ class ExpertPool:
             g.call('cuLaunchKernel',g.prefill,rows//4,10,1,128,1,1,0,None,(P*5)(*[c.addressof(v) for v in args]),None)
         g.call('cuMemcpyDtoH_v2',P(out.ctypes.data),P(g.y),S(out.nbytes))
         return out
+

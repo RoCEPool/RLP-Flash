@@ -31,7 +31,8 @@ def part(filename,start,size):
             urls.pop(filename,None)
             time.sleep(2**attempt)
 def save(p,b):
-    if shutil.disk_usage(ROOT).free<len(b)+9_000_000_000:raise IOError('D drive reserve')
+    if shutil.disk_usage(ROOT).free<len(b)+9_000_000_000:raise IOError('Cache drive reserve')
+    p.parent.mkdir(exist_ok=True,parents=True)
     temp=p.with_suffix('.partial')
     temp.write_bytes(b)
     temp.replace(p)

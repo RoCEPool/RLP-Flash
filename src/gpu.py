@@ -13,8 +13,8 @@ def compile_kernel():
         lib=c.WinDLL(str(folder/'nvrtc64_120_0.dll'))
         builtins=c.WinDLL(str(folder/'nvrtc-builtins64_126.dll'))
         prog=P()
-        code=Path(__file__).with_name('bf.cu').read_bytes()
-        checked(lib,'nvrtcCreateProgram',R(prog),code,b'bf.cu',0,None,None)
+        code=Path(__file__).with_name('q4.cu').read_bytes()
+        checked(lib,'nvrtcCreateProgram',R(prog),code,b'q4.cu',0,None,None)
         opts=(c.c_char_p*1)(b'--gpu-architecture=compute_75')
         n=S()
         if lib.nvrtcCompileProgram(prog,1,opts):
@@ -40,7 +40,7 @@ class GPU:
         mod=P()
         self.fn=P()
         self.call('cuModuleLoadData',R(mod),compile_kernel())
-        self.call('cuModuleGetFunction',R(self.fn),mod,b'multiply')
+        self.call('cuModuleGetFunction',R(self.fn),mod,b'pack4')
         self.prefill=P()
         self.call('cuModuleGetFunction',R(self.prefill),mod,b'experts')
         self.mod=mod
@@ -71,4 +71,5 @@ class GPU:
         self.call('cuMemcpyHtoDAsync_v2',P(d),P(h),S(n),self.copy)
         self.call('cuEventRecord',e,self.copy)
     def wait(self,e):self.call('cuEventSynchronize',e)
+
 

@@ -1,4 +1,4 @@
-"""RLP streaming inference for Qwen3-Next-80B-A3B-Instruct, BF16 weights, FP32 arithmetic."""
+"""RLP streaming inference for Qwen3-Next-80B-A3B-Instruct, BF16 shared and INT4 routed weights, FP32 arithmetic."""
 import os
 os.environ['OPENBLAS_NUM_THREADS']='4'
 os.environ['OMP_NUM_THREADS']='4'
@@ -98,16 +98,4 @@ class Next:
             if token in [151643,151645]:break
             x=embed[[token]]
         return report
-if __name__=='__main__':
-    ap=argparse.ArgumentParser()
-    ap.add_argument('--tokens',type=int,default=12)
-    ap.add_argument('--prompt',default='The capital of France is')
-    ap.add_argument('--tag',default='first')
-    ap.add_argument('--ram',type=int,default=24)
-    a=ap.parse_args()
-    tokenizer=Tokenizer.from_file('tokenizer.json')
-    ids=tokenizer.encode(a.prompt).ids
-    with ThreadPoolExecutor(12) as threads:
-        p=ExpertPool(threads,a.ram)
-        try:Next(p).generate(ids,a.tokens,a.tag,tokenizer)
-        finally:p.close()
+

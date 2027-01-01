@@ -1,39 +1,32 @@
-# RLP-Flash (RLP 0.5)
+# RLP-Flash 0.6.0
 
-RLP runs the [Qwen3-Next-80B-A3B-Instruct](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/tree/9c7f2fbe84465e40164a94cc16cd30b6999b0cc7) forward pass on a Windows laptop with a 4 GiB NVIDIA GPU. It fetches selected BF16 experts from the official checkpoint, caches them on disk and in host memory, and evaluates them with CUDA. The CPU handles attention, routing and shared experts.
+Run Qwen3-Next-80B-A3B-Instruct on a Windows laptop with a 4 GiB NVIDIA GPU. RLP-Flash fetches routed experts on demand, packs them into INT4 and keeps frequently reused experts in GPU memory. The CPU handles attention, routing and shared experts. CUDA evaluates the routed experts with FP32 accumulation.
 
-[English benchmark](reports/benchmark-en.md) · [Japanese benchmark](reports/benchmark-ja.md) · [Raw results](results/) · [Apache-2.0](LICENSE)
+[English benchmark](reports/benchmark-en.md) · [Japanese benchmark](reports/benchmark-ja.md) · [Raw records](results/v0.6/) · [Release notes](RELEASE.md) · [Apache-2.0](LICENSE)
 
-## What the experiment showed
+## GPU cache milestone
 
-The test system had 64 GiB of RAM and a 4 GiB GTX 1650 Ti Max-Q. The main model contains 148.41 GiB of weights. One short generation exercised 2,853 distinct experts and left about 22.69 GB of data on disk. Offline runs reproduced this cached path. Other prompts can require additional downloads.
+**73.37% of decode requests hit GPU memory** on the tested ThinkPad. The GPU served 3,874 of 5,280 requests before any transfer for the current request. Host RAM, file reads, downloads and newly packed experts all count as misses. Including prefill gives 59.79%. The result covers one short prompt.
 
-| Configuration | GPU hits | GPU + RAM hits | Decode tokens/s |
-|---|---:|---:|---:|
-| Online, empty expert caches | 30.51% | 77.75% | 0.021 |
-| Offline, 30 GiB host pool limit | 38.90% | 77.75% | 0.418 |
-| Offline, repeated prompt with retained caches | 44.70% | 100% | 0.766 |
-| Offline, 12 GiB host pool limit | 38.90% | 74.13% | 0.549 |
+| Configuration | GPU slots | Decode GPU hits | Expert uploads per step | Decode tokens/s |
+|---|---:|---:|---:|---:|
+| 0.5 BF16 local | 480 | 38.90% | 1,845.11 MB | 0.418 |
+| 0.6 INT4 capacity control | 480 | 35.27% | 519.28 MB | 0.834 |
+| 0.6 INT4 group LRU | 1,920 | 72.88% | 217.56 MB | 0.937 |
+| 0.6 INT4 frequency bonus, offline | 1,920 | 73.37% | 213.61 MB | 1.031, 0.969 |
+| 0.6 release replay, offline | 1,920 | 73.37% | 213.61 MB | 0.850 |
 
-The 70% threshold was met across GPU and host memory combined. GPU-only hits remained below 70%. Each row measures 11 decode steps after the first generated token. The short, repetitive prompt limits comparisons with other models and workloads.
+## Verify the records
 
-## Verify the published results
+Run `python verify.py` from the project root with Python 3.12. The standard-library verifier reconstructs GPU residency from the traces, checks the published summary and compares token IDs against the BF16 baseline. This step needs no weights, GPU or network.
 
-Run this from the repository root with Python 3.12. The verifier uses the standard library and makes no network requests.
+## Run on Windows
 
-```sh
-python verify.py
-```
+The tested setup used 64-bit Python 3.12.13, 64 GiB RAM and a GTX 1650 Ti Max-Q. Use an NVIDIA driver compatible with CUDA 12.6. The kernel targets compute capability 7.5. Close GPU-heavy applications if the reported slot count falls below 1,920.
 
-It recomputes the metrics from the raw traces, checks token and routing agreement across five runs, and checks the offline cache bound. It reads the published numerical errors without rerunning CUDA.
+**Plan disk space and network usage.** The loader uses the [pinned official checkpoint](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/tree/9c7f2fbe84465e40164a94cc16cd30b6999b0cc7). An empty cache needs about 4.73 GB of shared weights plus 6 MiB per selected expert and a separate packed copy. Allow at least 40 GB free for this example, including the loader's 9 GB reserve. The persistent cache grows with new prompts. Use a trusted local cache.
 
-## Run inference on Windows
-
-Use 64-bit Python 3.12 and an NVIDIA driver compatible with CUDA 12.6. The CUDA kernel targets compute capability 7.5. This prototype is specific to the pinned Qwen checkpoint. Only run with trusted weights and cache files.
-
-**Plan storage and bandwidth before running.** The initial download includes approximately 4.73 GB of shared weights. Selected experts are 6 MiB each. A new prompt can fetch many more experts. The disk cache persists and has no automatic size cap. The RAM budget applies only to the expert pool. Choose an absolute cache path on a drive with sufficient free space.
-
-From the repository root in PowerShell, set up an isolated environment. The following example uses the D drive.
+Run from the repository root in PowerShell. Change the cache drive as needed.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -42,33 +35,27 @@ $env:RLP_CACHE = 'D:\RLP05-9c7f2fbe'
 Set-Location src
 $py = '..\.venv\Scripts\python.exe'
 & $py source.py
-& $py next.py --tokens 12 --ram 30 --tag cold
+& $py run.py --online --tag first
 ```
 
-The first script fetches the tokenizer, index, shard headers and shared tensors. The second uses the default prompt and downloads missing experts as needed. The default cache directory is `~/.cache/rlp/9c7f2fbe` if `RLP_CACHE` is unset. For a cold comparison start with a new cache directory. Keep the same path across subsequent runs.
+Preparation downloads the tokenizer, index, headers and shared tensors. Online inference downloads missing experts and caches packed copies. The original online benchmark started with a populated 0.5 cache, so a fresh run can take longer. To convert previously cached BF16 experts in bulk, run `& $py packing.py` after preparation if the experts directory exists.
 
-After completing the online run, run these commands from `src` to exercise the cached route without remote weight reads.
+Run these commands from the same directory after the default prompt has completed. Each command launches a fresh GPU pool. Missing experts stop offline inference.
 
 ```powershell
-& $py local.py
-& $py limited.py
-& $py metrics.py
-& $py bound.py
 .\replay.ps1
+.\replay.ps1 -Bonus 0
+.\replay.ps1 -Slots 480
 ```
 
-The scripts write local measurements to `src`, separate from the published files under `results`. Same-name runs replace local measurements. The replay script uses timestamped filenames. With `RLP_OFFLINE=1`, inference stops when a selected expert is missing. The preparation script still requires a network connection.
+Use a unique tag for each custom run, for example `& $py run.py --online --tag custom1 --prompt "Explain gravity" --tokens 32`. Reports and traces are written under `src`. The default cache is `~/.cache/rlp/9c7f2fbe`. The host pool holds up to 4,096 packed experts.
 
-## Repository guide
+## Implementation
 
-- [Source and cache loader](src/source.py) reads byte ranges at a pinned revision and validates shard metadata.
-- [Model](src/next.py) runs the 48-layer decoder. [CUDA kernels](src/bf.cu) evaluate the routed experts.
-- [LRU cache](src/cache.py) and [frequency-aware cache](src/local.py) implement the two policies.
-- [Metrics](src/metrics.py) classifies each request once. [Offline bound](src/bound.py) estimates an optimistic hit ceiling given the future trace.
-- Each trace entry contains ten global expert IDs and their request sources. Prefill is ordered by layer then position. Decode is ordered by step then layer.
+- [Loader](src/source.py) and [cache](src/cache.py) fetch selected byte ranges.
+- [Runner](src/run.py) manages GPU slots and protects each active group of ten experts.
+- [Packing](src/packing.py) and [CUDA kernels](src/q4.cu) use one FP16 scale per 64 weights.
+- [Decoder](src/next.py) implements the 48-layer forward pass. [Transformers](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_next/modeling_qwen3_next.py) served as an architecture reference.
+- [Auditor](src/audit.py) uses saved traces only after inference.
 
-## Provenance and license
-
-This release is based on the RLP 0.5 source archive. Packaging changes replace machine-specific paths, add environment setup and separate measurements from source. The original JSON and log files are preserved. The [Transformers Qwen3-Next implementation](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/qwen3_next/modeling_qwen3_next.py) served as an architecture reference.
-
-RLP source and documentation are distributed under the [Apache License 2.0](LICENSE). Model weights, tokenizer files and third-party binaries are excluded. Their respective licenses apply.
+The [0.5 source and reports](https://github.com/RoCEPool/RLP-Flash/tree/046debec9d2032fc2677b231d7721e1c99806bb7) remain available. This package excludes model weights, tokenizer assets and third-party binaries. Their respective licenses apply.
