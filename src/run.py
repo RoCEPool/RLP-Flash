@@ -3,7 +3,7 @@ from next import Next,Tokenizer,silu
 from cache import *
 from packing import pack,unpack,PACKED,QDIR
 from store import Store
-import argparse
+import argparse,heapq
 STORE=None
 def lookup(k):
     b=STORE.read(k)
@@ -20,9 +20,13 @@ class Pool:
         self.stats=Counter()
         self.freq=Counter()
         self.priority={}
+        # Eviction order: lowest priority first, oldest resident first on a tie. Entries go stale when a key is touched or evicted.
+        self.heap=[]
+        self.since={}
         self.trace=[]
         self.bonus=bonus
         self.validation=[]
+        self.samples=[]
         self.packs=0
         # Seconds by stage: read (waiting for files or downloads), pack, upload, gpu (expert kernels).
         self.seconds=Counter()
@@ -82,15 +86,15 @@ class Pool:
                         self.host[k]=b
                     else:src='dram'
                     if len(self.gcache)<self.capacity:slot=len(self.gcache)
-                    else:
-                        victim=min((v for v in self.gcache if v not in protect),key=self.priority.__getitem__)
-                        slot=self.gcache.pop(victim)
+                    else:slot=self.gcache.pop(self.victim(protect))
                     self.gcache[k]=slot
+                    self.since[k]=len(self.trace)*10+rank
                     t=clock()
                     self.upload(slot,self.host[k])
                     self.seconds['upload']+=clock()-t
                 self.freq[k]+=1
                 self.priority[k]=(len(self.trace)+self.bonus*min(self.freq[k]-1,3),-rank)
+                heapq.heappush(self.heap,(self.priority[k],self.since[k],k))
                 slots.append(slot)
                 sources.append(src)
                 self.stats[src]+=1
@@ -99,14 +103,30 @@ class Pool:
         t=clock()
         out=self.run(x,slots).reshape(len(rows),10,2048)
         self.seconds['gpu']+=clock()-t
-        if len(self.validation)==l:
-            w=unpack(self.host[rows[0][0]])
-            u=x[0]
+        if len(self.samples)==l:
+            # One routed expert per layer is recomputed in NumPy after generation, off the first-token path.
+            self.samples.append((self.host[rows[0][0]],x[0].copy(),out[0,0].copy()))
+        return out
+    def victim(self,protect):
+        held=[]
+        while True:
+            e=heapq.heappop(self.heap)
+            p,since,k=e
+            if k not in self.gcache or self.priority[k]!=p or self.since[k]!=since:continue
+            if k in protect:held.append(e)
+            else:break
+        for e in held:heapq.heappush(self.heap,e)
+        return k
+    def check(self):
+        t=time.perf_counter()
+        for b,u,got in self.samples[len(self.validation):]:
+            w=unpack(b)
             ref=w[0].reshape(2048,512)@(silu(w[1].reshape(512,2048)@u)*(w[2].reshape(512,2048)@u))
-            err=float(np.linalg.norm(out[0,0]-ref)/max(1e-10,np.linalg.norm(ref)))
+            err=float(np.linalg.norm(got-ref)/max(1e-10,np.linalg.norm(ref)))
             if not err<1e-4:raise ArithmeticError(err)
             self.validation.append(err)
-        return out
+        self.seconds['check']+=time.perf_counter()-t
+        return self.validation
 def main(argv=None):
     global STORE
     ap=argparse.ArgumentParser()
@@ -130,7 +150,7 @@ def main(argv=None):
         try:
             ids=tok.encode(prompt).ids
             data=Next(p,batch=args.prefill=='batch').generate(ids,args.tokens,args.tag,tok)
-            data.update(validation=p.validation,pack_count=p.packs,expert_bytes=PACKED,explicit_cuda_bytes=p.g.allocated,bonus=args.bonus,
+            data.update(validation=p.check(),check_seconds=p.seconds['check'],pack_count=p.packs,expert_bytes=PACKED,explicit_cuda_bytes=p.g.allocated,bonus=args.bonus,
                 prefill=args.prefill,prefill_group=p.batch if args.prefill=='batch' else 1)
             Path(args.tag+'.json').write_text(json.dumps(data,indent=2))
         finally:

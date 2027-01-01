@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 work=Path(tempfile.mkdtemp(prefix='rlp-test-'))
 os.environ['RLP_CACHE']=str(work/'cache')
+import atexit,shutil
+atexit.register(shutil.rmtree,work,ignore_errors=True)
 os.environ['RLP_OFFLINE']='1'
 os.chdir(work)
 Path('meta.json').write_text('{}')
@@ -67,6 +69,12 @@ class Emulated(run.Pool):
         class G:name='emulated';allocated=0
         self.g=G()
     def upload(self,slot,b):self.vram[slot]=b
+    def victim(self,protect):
+        want=min((v for v in self.gcache if v not in protect),key=lambda v:(self.priority[v],self.since[v]))
+        got=super().victim(protect)
+        assert got==want,'heap eviction differs from a full scan'
+        self.evictions=getattr(self,'evictions',0)+1
+        return got
     def close(self):pass
     def run(self,x,slots):
         x=x.reshape(-1,2048)
@@ -80,14 +88,14 @@ class Emulated(run.Pool):
         return out
 
 def generate(tag,prompt,tokens,batch,cap):
-    run.STORE=Store(QDIR,PACKED)
+    run.STORE=Store(QDIR,PACKED,reserve=0)
     class Tok:
         def decode(self,ids):return ' '.join(map(str,ids))
     with ThreadPoolExecutor(10) as th:
         p=Emulated(th,cap,100)
         t=time.perf_counter()
         data=model.Next(p,batch=batch).generate(prompt,tokens,tag,Tok())
-        data.update(validation=p.validation,pack_count=p.packs,expert_bytes=PACKED,explicit_cuda_bytes=0,bonus=100,
+        data.update(validation=p.check(),pack_count=p.packs,expert_bytes=PACKED,explicit_cuda_bytes=0,bonus=100,
             prefill='batch' if batch else 'seq',prefill_group=p.batch if batch else 1)
         Path(tag+'.json').write_text(json.dumps(data))
     run.STORE.close()
@@ -136,6 +144,7 @@ if __name__=='__main__':
             row=residency(tag)
             assert row['same_tokens'] and row['same_position_overlap']==1
         if cap>=10*n:assert ta==tb,'sources differ although nothing had to be protected'
+        assert pa.evictions>0 and pb.evictions>0
         assert pb.launches==48*(-(-n//pb.batch))+48,pb.launches
         top=max(abs(x-y) for r,s in zip(a['rows'],b['rows']) for x,y in zip(r['top5'],s['top5']))
         assert top==0

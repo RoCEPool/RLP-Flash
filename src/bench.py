@@ -33,29 +33,30 @@ def one(stamp,name,prompt,online,mode,tokens):
     a,d=audit(tag),load(tag)
     first=d['rows'][0]
     decode={k:sum(r['stages'][k] for r in d['rows'][1:])/max(1,len(d['rows'])-1) for k in first['stages']}
-    return dict(tag=tag,prompt=name,prompt_tokens=len(d['prompt']),mode=mode,online=online,ttft=a['ttft'],
+    return dict(tag=tag,prompt=name,prompt_tokens=len(d['prompt']),mode=mode,online=online,ttft=a['ttft'],load=d['load_seconds'],
         prefill_tokens_per_s=len(d['prompt'])/a['ttft'],prefill_stages=first['stages'],prefill_requests=first['requests'],
         decode_tps=a['decode_tps'],decode_stages_per_token=decode,gpu_hit_pct=a['vram_pct'],
         upload_MB_per_token=a['uploaded_MB_per_step'],packs=a['pack_count'],tokens=d['tokens'],text=d['text'])
 if __name__=='__main__':
     ap=argparse.ArgumentParser()
     ap.add_argument('--long',action='store_true')
+    ap.add_argument('--base',action='store_true',help='default prompt only, offline, no downloads')
     ap.add_argument('--tokens',type=int,default=12)
     args=ap.parse_args()
     stamp=time.strftime('%Y%m%d-%H%M%S')
     rows=[]
     def save():
         Path(f'bench-{stamp}.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False),encoding='utf-8')
-        lines=['| Prompt | Tokens in | Prefill | First token (s) | read | upload | gpu | cpu | Decode tokens/s | GPU hits | MB/token | Same output |','|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|']
+        lines=['| Prompt | Tokens in | Prefill | Load (s) | First token (s) | read | upload | gpu | cpu | Decode tokens/s | GPU hits | MB/token | Same output |','|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|']
         for r in rows:
             s=r['prefill_stages']
             ref=next(x for x in rows if x['prompt']==r['prompt'])
-            lines.append(f"| {r['prompt']} | {r['prompt_tokens']} | {r['mode']} | {r['ttft']:.2f} | {s['read']:.2f} | {s['upload']:.2f} | {s['gpu']:.2f} | {s['cpu']+s['head']:.2f} | {r['decode_tps']:.3f} | {r['gpu_hit_pct']:.2f}% | {r['upload_MB_per_token']:.1f} | {'yes' if r['tokens']==ref['tokens'] else 'NO'} |")
+            lines.append(f"| {r['prompt']} | {r['prompt_tokens']} | {r['mode']} | {r['load']:.2f} | {r['ttft']:.2f} | {s['read']:.2f} | {s['upload']:.2f} | {s['gpu']:.2f} | {s['cpu']+s['head']:.2f} | {r['decode_tps']:.3f} | {r['gpu_hit_pct']:.2f}% | {r['upload_MB_per_token']:.1f} | {'yes' if r['tokens']==ref['tokens'] else 'NO'} |")
         Path(f'bench-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
         return lines
     plan=[(n,p,o,m) for n,p,o in PROMPTS[:1] for m in ('seq1','batch1','seq2','batch2')]
     # New prompts fetch their experts on the first pass. The two passes after it compare the prefill modes on a filled cache.
-    plan+=[(n,p,True,m) for n,p,o in PROMPTS[1:]+([('long',LONG,True)] if args.long else []) for m in ('batch0','seq1','batch1')]
+    if not args.base:plan+=[(n,p,True,m) for n,p,o in PROMPTS[1:]+([('long',LONG,True)] if args.long else []) for m in ('batch0','seq1','batch1')]
     for n,p,o,m in plan:
         print('running',n,m,flush=True)
         rows.append(one(stamp,n,p,o,m,args.tokens))

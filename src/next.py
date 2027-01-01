@@ -14,6 +14,11 @@ def soft(x):
     v=np.exp(x-np.max(x,axis=-1,keepdims=True))
     return v/v.sum(axis=-1,keepdims=True)
 def unit(x):return x/np.sqrt((x*x).sum(-1,keepdims=True)+1e-6)
+def preload(threads):
+    """Read and widen every shared tensor up front, in parallel, so the first token does not wait for them one layer at a time."""
+    t=time.perf_counter()
+    list(threads.map(get,[k for k in meta if '.experts.' not in k]))
+    return time.perf_counter()-t
 class Next:
     def __init__(self,pool,batch=True):
         self.pool=pool
@@ -121,12 +126,15 @@ class Next:
         return x
     def generate(self,ids,n,tag,tokenizer):
         pool=self.pool
+        load=preload(pool.threads)
+        print('shared weights loaded',round(load,2),flush=True)
         embed=get('model.embed_tokens.weight')
         head=get('lm_head.weight')
         x=embed[ids]
         start=time.perf_counter()
         result=[]
         rows=[]
+        size=sum(m[2] for m in meta.values())
         for i in range(n):
             before=pool.stats.copy()
             spent=pool.seconds.copy()
@@ -148,8 +156,8 @@ class Next:
             row=dict(step=i,token=token,seconds=seconds,requests=dict(pool.stats-before),
                      top5=np.argsort(-logits)[:5].tolist(),stages=stages)
             rows.append(row)
-            report=dict(gpu=pool.g.name,capacity=pool.capacity,dram_slots=pool.limit,model_bytes=sum(m[2] for m in meta.values()),
-                prompt=ids,tokens=result,text=tokenizer.decode(result),rows=rows,elapsed=time.perf_counter()-start)
+            report=dict(gpu=pool.g.name,capacity=pool.capacity,dram_slots=pool.limit,model_bytes=size,
+                load_seconds=load,prompt=ids,tokens=result,text=tokenizer.decode(result),rows=rows,elapsed=time.perf_counter()-start)
             Path(tag+'.json').write_text(json.dumps(report,indent=2))
             Path(tag+'-trace.json').write_text(json.dumps(pool.trace))
             print('generated',i,token,repr(report['text']),row,flush=True)
