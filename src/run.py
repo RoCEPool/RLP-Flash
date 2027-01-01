@@ -16,6 +16,7 @@ class Pool:
         self.threads=threads
         self.dense=None
         self.open(cap,dense,bits)
+        # Host tier: packed experts kept in RAM. Moving one to the GPU costs under a millisecond.
         self.limit=4096
         self.host=OrderedDict()
         self.gcache={}
@@ -52,6 +53,14 @@ class Pool:
     def run(self,x,slots):return execute(self,x,slots)
     def pack(self,b):return pack(self.g,b)
     def close(self):self.g.call('cuCtxDestroy_v2',self.g.ctx)
+    def warm(self,limit=12288):
+        """Read the expert pack into the host tier up front, so a GPU miss never waits for the disk."""
+        t=time.perf_counter()
+        self.limit=max(self.limit,limit)
+        room=self.limit-len(self.host)
+        keys=[k for k in reversed(list(STORE.pos)) if k not in self.host][:max(room,0)]
+        for k,b in zip(keys,self.threads.map(STORE.read,keys)):self.host[k]=b
+        return len(keys),time.perf_counter()-t
     def step(self,l,selected,x):
         return self.group(l,[selected],x[None])[0]
     def step_batch(self,l,selected,x):

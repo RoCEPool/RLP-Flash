@@ -10,3 +10,5 @@ src/*.json
 src/*.log
 src/deps/
 src/bench-*
+src/typed-*
+src/sweep-*
