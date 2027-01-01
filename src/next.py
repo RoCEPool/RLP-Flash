@@ -1,7 +1,7 @@
 """RLP streaming inference for Qwen3-Next-80B-A3B-Instruct, BF16 shared and INT4 routed weights, FP32 arithmetic."""
 import os
-os.environ['OPENBLAS_NUM_THREADS']='4'
-os.environ['OMP_NUM_THREADS']='4'
+os.environ.setdefault('OPENBLAS_NUM_THREADS','4')
+os.environ.setdefault('OMP_NUM_THREADS','4')
 from cache import *
 from tokenizers import Tokenizer
 import argparse,functools

@@ -16,11 +16,15 @@ def raw(key):
     assert len(b)==n
     return b
 def get(key):return floats(raw(key)).reshape(meta[key][3])
+fetched=[0]
 def path(k):return ROOT/'experts'/str(k)
 def retrieve(k):
     file=path(k)
     if file.exists() and file.stat().st_size==E:return file.read_bytes(),'ssd'
     if os.environ.get('RLP_OFFLINE'):raise RuntimeError('missing expert '+str(k))
+    # RLP_MAX_FETCH bounds the downloads of one run.
+    fetched[0]+=1
+    if fetched[0]>int(os.environ.get('RLP_MAX_FETCH',1<<30)):raise RuntimeError('download limit reached at expert '+str(k))
     pieces=[]
     for name in ['down','gate','up']:
         f,a,n,_,_=meta[f'model.layers.{k//512}.mlp.experts.{k%512}.{name}_proj.weight']

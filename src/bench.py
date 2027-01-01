@@ -4,7 +4,7 @@ python bench.py             default prompt offline (0.6 prefill against batch pr
 python bench.py --long      also a long passage. Downloads many experts: check free disk space and bandwidth first
 Writes bench-<time>.json and bench-<time>.md next to the per-run reports.
 """
-import argparse,json,subprocess,sys,time
+import argparse,json,os,subprocess,sys,time
 from pathlib import Path
 from audit import audit,load
 LONG=("The Rhine rises in the Swiss Alps and flows north through Lake Constance. It forms part of the border between "
@@ -21,7 +21,7 @@ PROMPTS=[('capital','The capital of France is',False),
     ('sky','Explain in one sentence why the sky is blue.',True),
     ('code','Write a Python function that reverses a string.',True),
     ('tokyo','日本の首都はどこですか。',True)]
-def one(stamp,name,prompt,online,mode,tokens,extra=()):
+def one(stamp,name,prompt,online,mode,tokens,extra=(),env=None):
     tag=f'bench-{stamp}-{name}-{mode}'
     text=Path(tag+'.prompt.txt')
     text.write_text(prompt,encoding='utf-8')
@@ -29,7 +29,7 @@ def one(stamp,name,prompt,online,mode,tokens,extra=()):
     if online:cmd.append('--online')
     cmd+=extra
     with open(tag+'.log','w',encoding='utf-8') as log:
-        code=subprocess.call(cmd,stdout=log,stderr=subprocess.STDOUT)
+        code=subprocess.call(cmd,stdout=log,stderr=subprocess.STDOUT,env={**os.environ,**(env or {})})
     if code:raise RuntimeError(f'{tag} failed, see {tag}.log')
     a,d=audit(tag),load(tag)
     first=d['rows'][0]
@@ -39,16 +39,21 @@ def one(stamp,name,prompt,online,mode,tokens,extra=()):
         decode_tps=a['decode_tps'],decode_stages_per_token=decode,gpu_hit_pct=a['vram_pct'],
         upload_MB_per_token=a['uploaded_MB_per_step'],slots=d['capacity'],dense_check=d.get('dense_check',{}),
         top1=[r['top5_logits'][0] for r in d['rows']],margin=[r['top5_logits'][0]-r['top5_logits'][1] for r in d['rows']],packs=a['pack_count'],tokens=d['tokens'],text=d['text'])
-SWEEP=[('slots1920',['--cap','1920']),('slots-all',['--cap','0']),
-    ('in-int4',['--cap','0','--dense','in']),('linear-int4',['--cap','0','--dense','linear']),
-    ('all-int4',['--cap','0','--dense','all']),('in-int8',['--cap','0','--dense','in','--dense-bits','8'])]
+# Quantized shared matrices change some routes, so those runs may fetch experts. The limit keeps that to about 2 GB each.
+LIMIT={'RLP_MAX_FETCH':'300'}
+SWEEP=[('slots-all',['--cap','0'],False,{}),
+    ('threads6',['--cap','0'],False,{'OPENBLAS_NUM_THREADS':'6','OMP_NUM_THREADS':'6'}),
+    ('threads12',['--cap','0'],False,{'OPENBLAS_NUM_THREADS':'12','OMP_NUM_THREADS':'12'}),
+    ('in-int8',['--cap','0','--dense','in','--dense-bits','8'],True,LIMIT),
+    ('linear-int8',['--cap','0','--dense','linear','--dense-bits','8'],True,LIMIT),
+    ('in-int4',['--cap','0','--dense','in'],True,LIMIT)]
 def sweep(stamp,tokens):
     """GPU memory split between expert slots and shared matrices, default prompt, offline."""
     rows=[]
-    lines=['| Config | Slots | Load (s) | First token (s) | Decode tokens/s | cpu | dense | gpu | GPU hits | MB/token | Same tokens | Top-1 logit drift | Smallest margin | Quantization error |','|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---|']
-    for name,extra in SWEEP:
+    lines=['| Config | Slots | Load (s) | First token (s) | Decode tokens/s | cpu | dense | gpu | GPU hits | MB/token | New experts | Same tokens | Top-1 logit drift | Smallest margin | Quantization error |','|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---|']
+    for name,extra,online,env in SWEEP:
         print('running',name,flush=True)
-        try:r=one(stamp,'capital','The capital of France is',False,'batch-'+name,tokens,extra)
+        try:r=one(stamp,'capital','The capital of France is',online,'batch-'+name,tokens,extra,env)
         except Exception as e:
             print('failed',name,e,flush=True)
             lines.append(f'| {name} | failed: {e} |')
@@ -58,7 +63,7 @@ def sweep(stamp,tokens):
         same=r['tokens']==base['tokens']
         drift=max(abs(a-b) for a,b in zip(r['top1'],base['top1'])) if same else float('nan')
         q=', '.join(f"{k.split('.')[-2]} {v['quantization_error']:.3f}" for k,v in r['dense_check'].items()) or '-'
-        lines.append(f"| {name} | {r['slots']} | {r['load']:.2f} | {r['ttft']:.2f} | {r['decode_tps']:.3f} | {s['cpu']:.3f} | {s.get('dense',0):.3f} | {s['gpu']:.3f} | {r['gpu_hit_pct']:.2f}% | {r['upload_MB_per_token']:.1f} | {'yes' if same else 'NO'} | {drift:.3f} | {min(r['margin']):.3f} | {q} |")
+        lines.append(f"| {name} | {r['slots']} | {r['load']:.2f} | {r['ttft']:.2f} | {r['decode_tps']:.3f} | {s['cpu']:.3f} | {s.get('dense',0):.3f} | {s['gpu']:.3f} | {r['gpu_hit_pct']:.2f}% | {r['upload_MB_per_token']:.1f} | {r['packs']} | {'yes' if same else 'NO'} | {drift:.3f} | {min(r['margin']):.3f} | {q} |")
         print(lines[-1],flush=True)
         Path(f'sweep-{stamp}.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False),encoding='utf-8')
         Path(f'sweep-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
