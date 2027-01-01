@@ -66,18 +66,19 @@ def sweep(stamp,tokens):
         Path(f'sweep-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     print('\n'.join(lines))
 def ahead(stamp,tokens):
-    """Prefetch guesses per layer, speed profile, expert pack in RAM, default prompt offline. Three runs each."""
+    """Prefetch guesses per layer, speed profile, expert pack in RAM, default prompt offline. Four runs each."""
     import statistics
     rows={}
-    for i in (1,2,3):
-        for k in (0,10,12,16):
+    # The laptop alternates between a faster and a slower state from run to run, so each pass uses a different order.
+    for i,order in enumerate(((0,10,12,16),(12,16,0,10),(10,0,16,12),(16,12,10,0)),1):
+        for k in order:
             print('running prefetch',k,i,flush=True)
             r=one(stamp,'capital','The capital of France is',False,f'batch-ahead{k}-{i}',tokens,['--cap','0','--dense','linear','--warm','--prefetch',str(k)])
             rows.setdefault(k,[]).append(r)
             Path(f'ahead-{stamp}.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False),encoding='utf-8')
     med=lambda v,f:statistics.median(f(r) for r in v)
-    lines=['| Guesses per layer | Decode tokens/s, three runs | Median | On the GPU when asked | Without counting guesses | Guesses uploaded per token | Used | Expert MB/token | cpu | prefetch | upload | gpu | Same tokens |','|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|']
-    for k,v in rows.items():
+    lines=['| Guesses per layer | Decode tokens/s, four runs | Median | On the GPU when asked | Without counting guesses | Guesses uploaded per token | Used | Expert MB/token | cpu | prefetch | upload | gpu | Same tokens |','|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|']
+    for k,v in sorted(rows.items()):
         r=v[0]
         steps=len(r['tokens'])-1
         used=f"{100*r['prefetch_hits']/r['prefetch_uploads']:.0f}%" if r['prefetch_uploads'] else '-'

@@ -76,6 +76,8 @@ Packed shared matrices differ from BF16 by about 4% of the output norm at INT4 a
 
 These rows use `--dense linear` and exclude startup (about 5 s). Keeping the pack in RAM also raised decode from 1.40 to 1.54 tokens/s. `chat.py` stays offline unless started with `--online`, and says so when a prompt needs experts that are not cached. `bench.py --typing` reproduces the table.
 
+**Prefetch.** The router applied to a layer's input, before attention has run, names 87.7% of that layer's ten experts in its first ten guesses and 97.1% in sixteen. `--prefetch K` uploads the K best guesses that are in host memory while attention is computed. With `--dense linear --warm` and ten guesses, 93.79% of decode requests found their expert on the GPU, against 61.59% without. It did not raise decode speed on this laptop: the guessing and queueing cost about as much as the uploads they move off the critical path, and expert traffic rose from 308.1 to 348.5 MB per token. Prefetch is off by default. The auditor reports hits with and without guesses.
+
 Every step records seconds for `read`, `pack`, `upload`, `gpu`, `dense`, `head` and `cpu`. Packed experts live in one append-only file, `experts.pack`; experts saved one file each by 0.6 are adopted on the first run.
 
 `python tests/test_prefill.py` checks both prefill paths, eviction and the packed shared-matrix path on synthetic weights without a GPU. On the laptop, `& $py bench.py --base` compares the prefill paths, `& $py bench.py --sweep` compares GPU memory splits, and `& $py diag.py` checks the shared-matrix kernels against NumPy.
