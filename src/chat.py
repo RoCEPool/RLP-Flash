@@ -18,11 +18,12 @@ def start(dense='linear',bits=4,cap=0,online=False,warm=True):
     info=dict(slots=pool.capacity,dense=dense,dense_bits=bits,load_seconds=preload(threads,pool.dense.at if pool.dense else ()))
     if warm:info['warm_experts'],info['warm_seconds']=pool.warm()
     return pool,Tokenizer.from_file('tokenizer.json'),info
-def replay(q,text,cps):
-    """Stand-in for the keyboard: types text at cps characters a second, presses Enter, then quits with an empty line."""
+def replay(q,text,cps,answered):
+    """Stand-in for the keyboard: types text at cps characters a second, presses Enter, and quits with an empty line once the answer is out."""
     for ch in text+'\r':
         time.sleep(1/cps)
         q.put(ch)
+    answered.wait()
     q.put('\r')
 def keyboard(q):
     import msvcrt
@@ -44,7 +45,8 @@ if __name__=='__main__':
     print('ready',info,flush=True)
     s=Session(pool,tok)
     q=queue.Queue()
-    threading.Thread(target=replay if a.replay else keyboard,args=(q,a.replay,a.cps) if a.replay else (q,),daemon=True).start()
+    answered=threading.Event()
+    threading.Thread(target=replay if a.replay else keyboard,args=(q,a.replay,a.cps,answered) if a.replay else (q,),daemon=True).start()
     write=lambda t:(sys.stdout.write(t),sys.stdout.flush())
     try:
         while True:
@@ -77,6 +79,7 @@ if __name__=='__main__':
                 logits=s.finish(prompt)
             except RuntimeError as e:
                 print(f'\n[{e}. This prompt needs experts that are not cached yet: start with --online to download them.]',flush=True)
+                answered.set()
                 continue
             first=time.perf_counter()-entered
             write('\n')
@@ -91,6 +94,7 @@ if __name__=='__main__':
             total=time.perf_counter()-entered
             print(f'\n[{ahead} of {len(s.fed)} prompt tokens ran while typing | first token {first:.2f} s after Enter | '
                   f'{(len(out)-1)/max(total-first,1e-9):.2f} tokens/s | rollbacks {s.rollbacks}]',flush=True)
+            answered.set()
     except KeyboardInterrupt:pass
     finally:
         pool.threads.shutdown(wait=False,cancel_futures=True)
