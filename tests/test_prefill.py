@@ -1,0 +1,186 @@
+"""Batch prefill against the 0.6 token-by-token prefill, without a GPU, weights or network.
+
+Synthetic weights at the real tensor shapes. The CUDA calls are replaced by NumPy that follows q4.cu.
+Run from the repository root: python tests/test_prefill.py
+"""
+import functools,json,os,sys,tempfile,time,zlib
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+work=Path(tempfile.mkdtemp(prefix='rlp-test-'))
+os.environ['RLP_CACHE']=str(work/'cache')
+import atexit,shutil
+atexit.register(shutil.rmtree,work,ignore_errors=True)
+os.environ['RLP_OFFLINE']='1'
+os.chdir(work)
+Path('meta.json').write_text('{}')
+sys.path.insert(0,str(ROOT/'src'))
+import numpy as np
+import next as model
+import run
+from packing import PACKED,QDIR,unpack
+from store import Store
+from audit import audit
+from concurrent.futures import ThreadPoolExecutor
+
+VOCAB=512
+SHAPES={'linear_attn.in_proj_qkvz.weight':(12288,2048),'linear_attn.in_proj_ba.weight':(64,2048),
+    'linear_attn.conv1d.weight':(8192,1,4),'linear_attn.A_log':(32,),'linear_attn.dt_bias':(32,),
+    'linear_attn.norm.weight':(128,),'linear_attn.out_proj.weight':(2048,4096),
+    'self_attn.q_proj.weight':(8192,2048),'self_attn.k_proj.weight':(512,2048),'self_attn.v_proj.weight':(512,2048),
+    'self_attn.o_proj.weight':(2048,4096),'self_attn.q_norm.weight':(256,),'self_attn.k_norm.weight':(256,),
+    'input_layernorm.weight':(2048,),'post_attention_layernorm.weight':(2048,),
+    'mlp.gate.weight':(512,2048),'mlp.shared_expert.gate_proj.weight':(512,2048),'mlp.shared_expert.up_proj.weight':(512,2048),
+    'mlp.shared_expert.down_proj.weight':(2048,512),'mlp.shared_expert_gate.weight':(1,2048)}
+bank={}
+def get(key):
+    """Four distinct layers reused down the stack keep the test inside a few hundred MB."""
+    if key.startswith('model.layers.'):
+        _,_,l,name=key.split('.',3)
+        slot=(int(l)%4,name)
+    else:slot=(0,key)
+    if slot not in bank:
+        rng=np.random.default_rng(zlib.crc32(repr(slot).encode()))
+        name=slot[1]
+        if name in ('model.embed_tokens.weight','lm_head.weight'):v=rng.standard_normal((VOCAB,2048))
+        elif name=='model.norm.weight' or name.endswith('norm.weight'):v=rng.standard_normal(SHAPES.get(name,(2048,)))*.1
+        else:
+            shape=SHAPES[name]
+            v=rng.standard_normal(shape)*(1/np.sqrt(shape[-1]) if len(shape)==2 else .3)
+        bank[slot]=v.astype(np.float32)
+    return bank[slot]
+model.get=get
+
+def expert(k):
+    rng=np.random.default_rng(k)
+    scale=(rng.random(49152)*.01+.002).astype(np.float16).tobytes()
+    return scale+rng.integers(0,256,PACKED-98304,dtype=np.uint8).tobytes()
+
+weights=functools.lru_cache(48)(unpack)
+class Emulated(run.Pool):
+    """GPU slots held in a dict. Same bookkeeping as the CUDA pool."""
+    def __init__(self,*a):
+        super().__init__(*a)
+        self.limit=300
+    def open(self,cap):
+        self.capacity=cap=min(cap,400)
+        self.batch=min(64,cap//10)
+        self.vram={}
+        self.launches=0
+        class G:name='emulated';allocated=0
+        self.g=G()
+    def upload(self,slot,b):self.vram[slot]=b
+    def victim(self,protect):
+        want=min((v for v in self.gcache if v not in protect),key=lambda v:(self.priority[v],self.since[v]))
+        got=super().victim(protect)
+        assert got==want,'heap eviction differs from a full scan'
+        self.evictions=getattr(self,'evictions',0)+1
+        return got
+    def close(self):pass
+    def run(self,x,slots):
+        x=x.reshape(-1,2048)
+        assert len(slots)==len(x)*10 and len(x)<=self.batch
+        self.launches+=1
+        out=np.empty((len(slots),2048),np.float32)
+        for t,slot in enumerate(slots):
+            w=weights(self.vram[slot])
+            u=x[t//10]
+            out[t]=w[0].reshape(2048,512)@(model.silu(w[1].reshape(512,2048)@u)*(w[2].reshape(512,2048)@u))
+        return out
+
+def generate(tag,prompt,tokens,batch,cap):
+    run.STORE=Store(QDIR,PACKED,reserve=0)
+    class Tok:
+        def decode(self,ids):return ' '.join(map(str,ids))
+    with ThreadPoolExecutor(10) as th:
+        p=Emulated(th,cap,100)
+        t=time.perf_counter()
+        data=model.Next(p,batch=batch).generate(prompt,tokens,tag,Tok())
+        data.update(validation=p.check(),pack_count=p.packs,expert_bytes=PACKED,explicit_cuda_bytes=0,bonus=100,
+            prefill='batch' if batch else 'seq',prefill_group=p.batch if batch else 1)
+        Path(tag+'.json').write_text(json.dumps(data))
+    run.STORE.close()
+    return data,json.loads(Path(tag+'-trace.json').read_text()),p
+
+def load_json(tag):return json.loads(Path(tag+'.json').read_text())
+def residency(tag):
+    """The auditor replays eviction from the trace and raises if a recorded GPU hit was not resident."""
+    import audit as a
+    real=a.load
+    a.load=lambda s:real(str(s).replace(str(Path(s).parent/'cold'),tag) if Path(s).name.startswith('cold') else s)
+    try:return a.audit(tag)
+    finally:a.load=real
+
+if __name__=='__main__':
+    # Every expert the model asks for exists: write it to the legacy one-file layout or serve it as a packed read.
+    def lookup(k):
+        b=run.STORE.read(k)
+        if b is None:
+            b=expert(k)
+            run.STORE.add(k,b)
+        return b,'ssd'
+    run.lookup=lookup
+
+    # 1. Legacy files written by 0.6 are adopted into the pack on start.
+    QDIR.mkdir(parents=True)
+    for k in (7,600,24575):(QDIR/str(k)).write_bytes(expert(k))
+    s=Store(QDIR,PACKED)
+    assert s.ingested==3 and s.read(600)==expert(600) and s.read(5) is None
+    s.close()
+    with open(QDIR/'experts.pack','ab') as f:f.write(b'x'*100)          # torn tail from a crash
+    s=Store(QDIR,PACKED)
+    assert len(s)==3 and s.ingested==0 and s.read(24575)==expert(24575)
+    s.close()
+    print('store: adopt, reopen and torn-tail recovery ok')
+
+    rng=np.random.default_rng(1)
+    for cap,n in ((400,6),(40,6)):
+        prompt=rng.integers(0,VOCAB,n).tolist()
+        a,ta,pa=generate(f'seq{cap}',prompt,2,False,cap)
+        b,tb,pb=generate(f'batch{cap}',prompt,2,True,cap)
+        assert a['tokens']==b['tokens'],(a['tokens'],b['tokens'])
+        assert [k for k,_ in ta]==[k for k,_ in tb],'routes differ'
+        assert len(tb)==48*(n+1)
+        for tag in (f'seq{cap}',f'batch{cap}'):
+            row=residency(tag)
+            assert row['same_tokens'] and row['same_position_overlap']==1
+        if cap>=10*n:assert ta==tb,'sources differ although nothing had to be protected'
+        assert pa.evictions>0 and pb.evictions>0
+        assert pb.launches==48*(-(-n//pb.batch))+48,pb.launches
+        top=max(abs(x-y) for r,s in zip(a['rows'],b['rows']) for x,y in zip(r['top5'],s['top5']))
+        assert top==0
+        assert set(b['rows'][0]['stages'])=={'read','pack','upload','gpu','head','cpu'}
+        print(f'slots {cap}: tokens, routes and top-5 identical; audit passed; prefill launches {48*(-(-n//pb.batch))} vs {48*n}')
+
+    # 2. Layer outputs agree to float precision on a longer prompt, including the causal attention layers.
+    x=get('model.embed_tokens.weight')[rng.integers(0,VOCAB,24)]
+    run.STORE=Store(QDIR,PACKED)
+    with ThreadPoolExecutor(10) as th:
+        one,two=model.Next(Emulated(th,240,100),False),model.Next(Emulated(th,240,100),True)
+        y=z=x
+        worst=0
+        for l in range(8):
+            t=time.perf_counter()
+            y=np.stack([one.layer(l,v) for v in y])
+            mid=time.perf_counter()
+            z=two.layer_batch(l,z)
+            end=time.perf_counter()
+            worst=max(worst,float(np.abs(y-z).max()/np.abs(y).max()))
+        assert worst<1e-4,worst
+        assert [k for k,_ in one.pool.trace]==[k for k,_ in two.pool.trace]
+    print(f'24-token prompt, 8 layers: max relative difference {worst:.1e}, same routes')
+    run.STORE.close()
+
+    # 3. The command-line path and the benchmark's own bookkeeping, with the run executed in-process.
+    import bench
+    class Tok:
+        from_file=staticmethod(lambda _:Tok())
+        def encode(self,s):return type('R',(),dict(ids=[ord(ch)%VOCAB for ch in s]))
+        def decode(self,ids):return ' '.join(map(str,ids))
+    run.Tokenizer,run.Pool=Tok,Emulated
+    bench.subprocess.call=lambda cmd,**k:run.main(cmd[3:]) or 0
+    rows=[bench.one('t','mini','abc',False,m,2) for m in ('seq1','batch1')]
+    assert rows[0]['tokens']==rows[1]['tokens'] and rows[1]['prompt_tokens']==3
+    assert load_json('bench-t-mini-batch1')['prefill_group']==40 and load_json('bench-t-mini-seq1')['prefill_group']==1
+    assert abs(sum(rows[1]['prefill_stages'].values())-rows[1]['ttft'])<1e-6
+    print('command line and benchmark bookkeeping ok')
+    print('ok')

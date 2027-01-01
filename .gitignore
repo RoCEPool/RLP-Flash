@@ -9,3 +9,4 @@ __pycache__/
 src/*.json
 src/*.log
 src/deps/
+src/bench-*

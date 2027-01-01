@@ -14,8 +14,14 @@ def audit(tag):
     pre=48*len(d['prompt'])
     hits=0
     overlap=0
+    prompt=len(d['prompt'])
+    group=d.get('prefill_group',1)
     for i,(keys,sources) in enumerate(trace):
         protect=set(keys)
+        if i<pre and group>1:
+            # Batch prefill keeps every expert of one kernel launch resident.
+            a=i-i%prompt+(i%prompt)//group*group
+            protect={k for row,_ in trace[a:min(a+group,i-i%prompt+prompt)] for k in row}
         for rank,(key,s) in enumerate(zip(keys,sources)):
             if ((key in cache)!=(s=='gpu')):raise ValueError((i,key,s))
             if i>=pre:hits+=int(s=='gpu')
@@ -25,7 +31,7 @@ def audit(tag):
                 cache[key]=i*10+rank
             freq[key]+=1
             priority[key]=(i+d['bonus']*min(freq[key]-1,3),-rank)
-        if i<len(ref):overlap+=len(protect.intersection(ref[i][0]))
+        if i<len(ref):overlap+=len(set(keys).intersection(ref[i][0]))
     a=metrics(tag)
     assert len(d['validation'])==48 and max(d['validation'])<1e-4
     assert a['counts'].get('gpu',0)==hits

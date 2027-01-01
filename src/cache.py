@@ -32,14 +32,16 @@ def retrieve(k):
     return b,'network'
 
 def execute(self,x,slots):
-        g=self.g
-        x=np.ascontiguousarray(x,np.float32)
-        out=np.empty((10,2048),np.float32)
-        g.call('cuMemcpyHtoD_v2',P(self.ids),(I*10)(*slots),S(40))
-        g.call('cuMemcpyHtoD_v2',P(g.x),P(x.ctypes.data),S(x.nbytes))
-        for j,(a,b,rows) in enumerate(((g.x,self.tmp,512),(self.tmp,g.y,2048))):
-            args=[P(self.base),P(self.ids),P(a),P(b),I(j)]
-            g.call('cuLaunchKernel',g.prefill,rows//4,10,1,128,1,1,0,None,(P*5)(*[c.addressof(v) for v in args]),None)
-        g.call('cuMemcpyDtoH_v2',P(out.ctypes.data),P(g.y),S(out.nbytes))
-        return out
-
+    """Evaluate ten routed experts for each row of x. Returns one row of 2048 per expert."""
+    g=self.g
+    x=np.ascontiguousarray(x,np.float32).reshape(-1,2048)
+    n=len(x)*10
+    assert len(slots)==n and len(x)<=self.batch
+    out=np.empty((n,2048),np.float32)
+    g.call('cuMemcpyHtoD_v2',P(self.ids),(I*n)(*slots),S(4*n))
+    g.call('cuMemcpyHtoD_v2',P(g.x),P(x.ctypes.data),S(x.nbytes))
+    for j,(a,b,rows) in enumerate(((g.x,self.tmp,512),(self.tmp,g.y,2048))):
+        args=[P(self.base),P(self.ids),P(a),P(b),I(j)]
+        g.call('cuLaunchKernel',g.prefill,rows//4,n,1,128,1,1,0,None,(P*5)(*[c.addressof(v) for v in args]),None)
+    g.call('cuMemcpyDtoH_v2',P(out.ctypes.data),P(g.y),S(out.nbytes))
+    return out
