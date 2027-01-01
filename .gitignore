@@ -12,3 +12,4 @@ src/deps/
 src/bench-*
 src/typed-*
 src/sweep-*
+src/ahead-*

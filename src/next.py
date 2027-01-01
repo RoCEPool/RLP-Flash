@@ -120,6 +120,11 @@ class Next:
         return self.mv(p+'self_attn.o_proj.weight',y.ravel())
     def layer(self,l,x):
         p=f'model.layers.{l}.'
+        ahead=getattr(self.pool,'ahead',0)
+        if ahead:
+            # The router applied to the layer input finds most of the ten experts before attention has run.
+            r=get(p+'mlp.gate.weight')@norm(x,get(p+'post_attention_layernorm.weight'))
+            self.pool.prefetch(l,np.argpartition(-r,ahead)[:ahead])
         u=norm(x,get(p+'input_layernorm.weight'))
         x=x+(self.attention(l,u,p) if (l+1)%4==0 else self.linear(l,u,p))
         u=norm(x,get(p+'post_attention_layernorm.weight'))
@@ -162,6 +167,7 @@ class Next:
         for i in range(n):
             before=pool.stats.copy()
             spent=pool.seconds.copy()
+            sent=getattr(pool,'ahead_count',{}).get('uploads',0)
             shared=self.dense.seconds if self.dense else 0
             tick=time.perf_counter()
             x=self.forward(x,lambda l:print('step',i,'layer',l+1,dict(pool.stats),'seconds',round(time.perf_counter()-tick,2),flush=True))
@@ -171,13 +177,13 @@ class Next:
             result.append(token)
             seconds=time.perf_counter()-tick
             # Where the step went. cpu is attention, routing and shared experts: the step minus the other stages.
-            stages={k:pool.seconds[k]-spent[k] for k in ('read','pack','upload','gpu')}
+            stages={k:pool.seconds[k]-spent[k] for k in ('read','pack','upload','gpu','prefetch')}
             if self.dense:
                 stages['dense']=self.dense.seconds-shared
             stages['head']=time.perf_counter()-mark
             stages['cpu']=seconds-sum(stages.values())
             row=dict(step=i,token=token,seconds=seconds,requests=dict(pool.stats-before),
-                     top5=np.argsort(-logits)[:5].tolist(),top5_logits=np.sort(logits)[:-6:-1].tolist(),stages=stages)
+                     prefetched=getattr(pool,'ahead_count',{}).get('uploads',0)-sent,top5=np.argsort(-logits)[:5].tolist(),top5_logits=np.sort(logits)[:-6:-1].tolist(),stages=stages)
             rows.append(row)
             report=dict(gpu=pool.g.name,capacity=pool.capacity,dram_slots=pool.limit,model_bytes=size,
                 load_seconds=load,prompt=ids,tokens=result,text=tokenizer.decode(result),rows=rows,elapsed=time.perf_counter()-start)

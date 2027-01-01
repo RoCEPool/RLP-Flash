@@ -16,7 +16,8 @@ if __name__ == "__main__":
     assert [row["tag"] for row in summary] == tags
     for tag, expected in zip(tags, summary):
         row = audit(tag)
-        assert row == expected, tag
+        # The auditor has gained fields since 0.6. Every published field must still match.
+        assert {k: row[k] for k in expected} == expected, tag
         assert row["same_prompt"] and row["same_tokens"]
         assert row["requests"] == 5280
         if tag != "q4":
