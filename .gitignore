@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.safetensors
+*.bin
+*.gguf
+*.partial
+.env
+src/*.json
+src/*.log
+src/deps/

@@ -1,0 +1,156 @@
+step 0 layer 4 {'network': 160, 'gpu': 40} seconds 50.76
+step 0 layer 8 {'network': 296, 'gpu': 104} seconds 115.27
+step 0 layer 12 {'network': 416, 'gpu': 184} seconds 159.03
+step 0 layer 16 {'network': 546, 'gpu': 254} seconds 205.98
+step 0 layer 20 {'network': 694, 'gpu': 306} seconds 247.65
+step 0 layer 24 {'network': 835, 'gpu': 365} seconds 302.86
+step 0 layer 28 {'network': 964, 'gpu': 436} seconds 346.55
+step 0 layer 32 {'network': 1113, 'gpu': 487} seconds 394.31
+step 0 layer 36 {'network': 1252, 'gpu': 548} seconds 450.84
+step 0 layer 40 {'network': 1385, 'gpu': 615} seconds 496.92
+step 0 layer 44 {'network': 1532, 'gpu': 668} seconds 553.16
+step 0 layer 48 {'network': 1678, 'gpu': 722} seconds 607.9
+generated 0 12095 ' Paris' {'step': 0, 'token': 12095, 'seconds': 607.9493835999165, 'requests': {'network': 1678, 'gpu': 722}, 'top5': [12095, 1304, 2598, 264, 537]}
+step 1 layer 4 {'network': 1692, 'gpu': 722, 'dram': 26} seconds 5.69
+step 1 layer 8 {'network': 1706, 'gpu': 722, 'dram': 52} seconds 11.54
+step 1 layer 12 {'network': 1724, 'gpu': 722, 'dram': 74} seconds 19.09
+step 1 layer 16 {'network': 1738, 'gpu': 722, 'dram': 100} seconds 23.93
+step 1 layer 20 {'network': 1755, 'gpu': 722, 'dram': 123} seconds 29.25
+step 1 layer 24 {'network': 1772, 'gpu': 722, 'dram': 146} seconds 46.86
+step 1 layer 28 {'network': 1789, 'gpu': 722, 'dram': 169} seconds 55.12
+step 1 layer 32 {'network': 1808, 'gpu': 722, 'dram': 190} seconds 62.94
+step 1 layer 36 {'network': 1820, 'gpu': 722, 'dram': 218} seconds 67.71
+step 1 layer 40 {'network': 1832, 'gpu': 722, 'dram': 246} seconds 71.99
+step 1 layer 44 {'network': 1845, 'gpu': 722, 'dram': 273} seconds 75.48
+step 1 layer 48 {'network': 1870, 'gpu': 723, 'dram': 287} seconds 82.97
+generated 1 13 ' Paris.' {'step': 1, 'token': 13, 'seconds': 83.02389870001934, 'requests': {'network': 192, 'gpu': 1, 'dram': 287}, 'top5': [13, 11, 382, 624, 271]}
+step 2 layer 4 {'network': 1896, 'gpu': 726, 'dram': 298} seconds 11.85
+step 2 layer 8 {'network': 1914, 'gpu': 737, 'dram': 309} seconds 17.71
+step 2 layer 12 {'network': 1929, 'gpu': 749, 'dram': 322} seconds 23.03
+step 2 layer 16 {'network': 1944, 'gpu': 756, 'dram': 340} seconds 29.23
+step 2 layer 20 {'network': 1963, 'gpu': 761, 'dram': 356} seconds 35.15
+step 2 layer 24 {'network': 1968, 'gpu': 768, 'dram': 384} seconds 39.44
+step 2 layer 28 {'network': 1978, 'gpu': 773, 'dram': 409} seconds 43.87
+step 2 layer 32 {'network': 2001, 'gpu': 781, 'dram': 418} seconds 49.79
+step 2 layer 36 {'network': 2021, 'gpu': 791, 'dram': 428} seconds 55.35
+step 2 layer 40 {'network': 2042, 'gpu': 805, 'dram': 433} seconds 75.7
+step 2 layer 44 {'network': 2065, 'gpu': 819, 'dram': 436} seconds 84.53
+step 2 layer 48 {'network': 2091, 'gpu': 830, 'dram': 439} seconds 91.36
+generated 2 576 ' Paris. The' {'step': 2, 'token': 576, 'seconds': 91.41166400001384, 'requests': {'network': 221, 'gpu': 107, 'dram': 152}, 'top5': [576, 12095, 1096, 1084, 758]}
+step 3 layer 4 {'network': 2103, 'gpu': 840, 'dram': 457} seconds 3.82
+step 3 layer 8 {'network': 2113, 'gpu': 858, 'dram': 469} seconds 8.21
+step 3 layer 12 {'network': 2122, 'gpu': 878, 'dram': 480} seconds 12.46
+step 3 layer 16 {'network': 2131, 'gpu': 899, 'dram': 490} seconds 15.8
+step 3 layer 20 {'network': 2146, 'gpu': 916, 'dram': 498} seconds 20.3
+step 3 layer 24 {'network': 2159, 'gpu': 940, 'dram': 501} seconds 25.69
+step 3 layer 28 {'network': 2170, 'gpu': 964, 'dram': 506} seconds 29.89
+step 3 layer 32 {'network': 2186, 'gpu': 980, 'dram': 514} seconds 35.96
+step 3 layer 36 {'network': 2199, 'gpu': 990, 'dram': 531} seconds 42.69
+step 3 layer 40 {'network': 2211, 'gpu': 998, 'dram': 551} seconds 48.11
+step 3 layer 44 {'network': 2224, 'gpu': 1005, 'dram': 571} seconds 53.07
+step 3 layer 48 {'network': 2239, 'gpu': 1010, 'dram': 591} seconds 58.18
+generated 3 6722 ' Paris. The capital' {'step': 3, 'token': 6722, 'seconds': 58.228827100014314, 'requests': {'network': 148, 'gpu': 180, 'dram': 152}, 'top5': [6722, 7042, 468, 3283, 3146]}
+step 4 layer 4 {'network': 2244, 'gpu': 1017, 'dram': 619} seconds 3.88
+step 4 layer 8 {'network': 2251, 'gpu': 1036, 'dram': 633} seconds 8.68
+step 4 layer 12 {'network': 2257, 'gpu': 1051, 'dram': 652} seconds 14.48
+step 4 layer 16 {'network': 2267, 'gpu': 1067, 'dram': 666} seconds 18.25
+step 4 layer 20 {'network': 2277, 'gpu': 1078, 'dram': 685} seconds 22.19
+step 4 layer 24 {'network': 2287, 'gpu': 1085, 'dram': 708} seconds 26.16
+step 4 layer 28 {'network': 2304, 'gpu': 1093, 'dram': 723} seconds 31.32
+step 4 layer 32 {'network': 2312, 'gpu': 1106, 'dram': 742} seconds 35.02
+step 4 layer 36 {'network': 2319, 'gpu': 1122, 'dram': 759} seconds 38.43
+step 4 layer 40 {'network': 2335, 'gpu': 1138, 'dram': 767} seconds 43.62
+step 4 layer 44 {'network': 2344, 'gpu': 1155, 'dram': 781} seconds 46.38
+step 4 layer 48 {'network': 2353, 'gpu': 1164, 'dram': 803} seconds 48.98
+generated 4 315 ' Paris. The capital of' {'step': 4, 'token': 315, 'seconds': 49.046616600011475, 'requests': {'network': 114, 'gpu': 154, 'dram': 212}, 'top5': [315, 3283, 374, 702, 646]}
+step 5 layer 4 {'network': 2356, 'gpu': 1176, 'dram': 828} seconds 1.29
+step 5 layer 8 {'network': 2362, 'gpu': 1197, 'dram': 841} seconds 4.8
+step 5 layer 12 {'network': 2365, 'gpu': 1215, 'dram': 860} seconds 7.29
+step 5 layer 16 {'network': 2373, 'gpu': 1232, 'dram': 875} seconds 11.07
+step 5 layer 20 {'network': 2379, 'gpu': 1248, 'dram': 893} seconds 13.12
+step 5 layer 24 {'network': 2390, 'gpu': 1256, 'dram': 914} seconds 17.05
+step 5 layer 28 {'network': 2401, 'gpu': 1272, 'dram': 927} seconds 20.78
+step 5 layer 32 {'network': 2408, 'gpu': 1290, 'dram': 942} seconds 24.03
+step 5 layer 36 {'network': 2416, 'gpu': 1306, 'dram': 958} seconds 29.04
+step 5 layer 40 {'network': 2421, 'gpu': 1327, 'dram': 972} seconds 31.89
+step 5 layer 44 {'network': 2422, 'gpu': 1348, 'dram': 990} seconds 32.65
+step 5 layer 48 {'network': 2426, 'gpu': 1365, 'dram': 1009} seconds 34.88
+generated 5 9856 ' Paris. The capital of Germany' {'step': 5, 'token': 9856, 'seconds': 34.9314458000008, 'requests': {'network': 73, 'gpu': 201, 'dram': 206}, 'top5': [9856, 15344, 279, 9625, 17689]}
+step 6 layer 4 {'network': 2429, 'gpu': 1373, 'dram': 1038} seconds 1.46
+step 6 layer 8 {'network': 2438, 'gpu': 1382, 'dram': 1060} seconds 5.8
+step 6 layer 12 {'network': 2444, 'gpu': 1402, 'dram': 1074} seconds 8.45
+step 6 layer 16 {'network': 2456, 'gpu': 1416, 'dram': 1088} seconds 12.4
+step 6 layer 20 {'network': 2464, 'gpu': 1425, 'dram': 1111} seconds 15.49
+step 6 layer 24 {'network': 2475, 'gpu': 1433, 'dram': 1132} seconds 19.55
+step 6 layer 28 {'network': 2488, 'gpu': 1446, 'dram': 1146} seconds 23.51
+step 6 layer 32 {'network': 2498, 'gpu': 1454, 'dram': 1168} seconds 27.21
+step 6 layer 36 {'network': 2506, 'gpu': 1474, 'dram': 1180} seconds 30.7
+step 6 layer 40 {'network': 2519, 'gpu': 1493, 'dram': 1188} seconds 34.94
+step 6 layer 44 {'network': 2527, 'gpu': 1509, 'dram': 1204} seconds 37.9
+step 6 layer 48 {'network': 2537, 'gpu': 1525, 'dram': 1218} seconds 41.04
+generated 6 374 ' Paris. The capital of Germany is' {'step': 6, 'token': 374, 'seconds': 41.10022669995669, 'requests': {'network': 111, 'gpu': 160, 'dram': 209}, 'top5': [374, 11, 702, 285, 320]}
+step 7 layer 4 {'network': 2541, 'gpu': 1533, 'dram': 1246} seconds 2.63
+step 7 layer 8 {'network': 2547, 'gpu': 1545, 'dram': 1268} seconds 4.94
+step 7 layer 12 {'network': 2552, 'gpu': 1568, 'dram': 1280} seconds 6.39
+step 7 layer 16 {'network': 2557, 'gpu': 1590, 'dram': 1293} seconds 9.02
+step 7 layer 20 {'network': 2565, 'gpu': 1603, 'dram': 1312} seconds 12.08
+step 7 layer 24 {'network': 2568, 'gpu': 1618, 'dram': 1334} seconds 13.81
+step 7 layer 28 {'network': 2571, 'gpu': 1632, 'dram': 1357} seconds 15.6
+step 7 layer 32 {'network': 2579, 'gpu': 1645, 'dram': 1376} seconds 19.2
+step 7 layer 36 {'network': 2583, 'gpu': 1669, 'dram': 1388} seconds 21.1
+step 7 layer 40 {'network': 2584, 'gpu': 1696, 'dram': 1400} seconds 22.06
+step 7 layer 44 {'network': 2591, 'gpu': 1716, 'dram': 1413} seconds 24.88
+step 7 layer 48 {'network': 2592, 'gpu': 1737, 'dram': 1431} seconds 26.6
+generated 7 19846 ' Paris. The capital of Germany is Berlin' {'step': 7, 'token': 19846, 'seconds': 26.650891600060277, 'requests': {'network': 55, 'gpu': 212, 'dram': 213}, 'top5': [19846, 1304, 30743, 1112, 32671]}
+step 8 layer 4 {'network': 2596, 'gpu': 1742, 'dram': 1462} seconds 2.63
+step 8 layer 8 {'network': 2602, 'gpu': 1751, 'dram': 1487} seconds 7.48
+step 8 layer 12 {'network': 2604, 'gpu': 1769, 'dram': 1507} seconds 9.61
+step 8 layer 16 {'network': 2612, 'gpu': 1786, 'dram': 1522} seconds 13.7
+step 8 layer 20 {'network': 2619, 'gpu': 1798, 'dram': 1543} seconds 17.68
+step 8 layer 24 {'network': 2622, 'gpu': 1815, 'dram': 1563} seconds 20.57
+step 8 layer 28 {'network': 2631, 'gpu': 1828, 'dram': 1581} seconds 24.41
+step 8 layer 32 {'network': 2640, 'gpu': 1837, 'dram': 1603} seconds 28.37
+step 8 layer 36 {'network': 2645, 'gpu': 1861, 'dram': 1614} seconds 31.79
+step 8 layer 40 {'network': 2652, 'gpu': 1876, 'dram': 1632} seconds 34.92
+step 8 layer 44 {'network': 2661, 'gpu': 1886, 'dram': 1653} seconds 38.05
+step 8 layer 48 {'network': 2668, 'gpu': 1895, 'dram': 1677} seconds 41.86
+generated 8 13 ' Paris. The capital of Germany is Berlin.' {'step': 8, 'token': 13, 'seconds': 41.91279349999968, 'requests': {'network': 76, 'gpu': 158, 'dram': 246}, 'top5': [13, 624, 382, 11, 198]}
+step 9 layer 4 {'network': 2674, 'gpu': 1898, 'dram': 1708} seconds 2.95
+step 9 layer 8 {'network': 2679, 'gpu': 1905, 'dram': 1736} seconds 6.32
+step 9 layer 12 {'network': 2689, 'gpu': 1917, 'dram': 1754} seconds 10.37
+step 9 layer 16 {'network': 2697, 'gpu': 1922, 'dram': 1781} seconds 15.54
+step 9 layer 20 {'network': 2703, 'gpu': 1927, 'dram': 1810} seconds 18.52
+step 9 layer 24 {'network': 2710, 'gpu': 1933, 'dram': 1837} seconds 22.07
+step 9 layer 28 {'network': 2718, 'gpu': 1939, 'dram': 1863} seconds 26.98
+step 9 layer 32 {'network': 2728, 'gpu': 1942, 'dram': 1890} seconds 31.46
+step 9 layer 36 {'network': 2737, 'gpu': 1954, 'dram': 1909} seconds 35.51
+step 9 layer 40 {'network': 2745, 'gpu': 1971, 'dram': 1924} seconds 39.46
+step 9 layer 44 {'network': 2749, 'gpu': 1985, 'dram': 1946} seconds 42.06
+step 9 layer 48 {'network': 2749, 'gpu': 1999, 'dram': 1972} seconds 42.2
+generated 9 576 ' Paris. The capital of Germany is Berlin. The' {'step': 9, 'token': 576, 'seconds': 42.25456579995807, 'requests': {'network': 81, 'gpu': 104, 'dram': 295}, 'top5': [576, 3555, 2055, 1416, 16246]}
+step 10 layer 4 {'network': 2751, 'gpu': 2010, 'dram': 1999} seconds 1.63
+step 10 layer 8 {'network': 2755, 'gpu': 2025, 'dram': 2020} seconds 3.59
+step 10 layer 12 {'network': 2760, 'gpu': 2047, 'dram': 2033} seconds 6.09
+step 10 layer 16 {'network': 2766, 'gpu': 2071, 'dram': 2043} seconds 9.23
+step 10 layer 20 {'network': 2773, 'gpu': 2090, 'dram': 2057} seconds 11.91
+step 10 layer 24 {'network': 2779, 'gpu': 2116, 'dram': 2065} seconds 15.58
+step 10 layer 28 {'network': 2782, 'gpu': 2141, 'dram': 2077} seconds 17.54
+step 10 layer 32 {'network': 2793, 'gpu': 2155, 'dram': 2092} seconds 20.93
+step 10 layer 36 {'network': 2796, 'gpu': 2170, 'dram': 2114} seconds 22.95
+step 10 layer 40 {'network': 2797, 'gpu': 2185, 'dram': 2138} seconds 23.74
+step 10 layer 44 {'network': 2799, 'gpu': 2199, 'dram': 2162} seconds 25.0
+step 10 layer 48 {'network': 2799, 'gpu': 2204, 'dram': 2197} seconds 25.16
+generated 10 6722 ' Paris. The capital of Germany is Berlin. The capital' {'step': 10, 'token': 6722, 'seconds': 25.210525800008327, 'requests': {'network': 50, 'gpu': 205, 'dram': 225}, 'top5': [6722, 7042, 468, 1378, 3639]}
+step 11 layer 4 {'network': 2799, 'gpu': 2212, 'dram': 2229} seconds 0.13
+step 11 layer 8 {'network': 2804, 'gpu': 2226, 'dram': 2250} seconds 2.58
+step 11 layer 12 {'network': 2808, 'gpu': 2240, 'dram': 2272} seconds 5.37
+step 11 layer 16 {'network': 2810, 'gpu': 2250, 'dram': 2300} seconds 6.87
+step 11 layer 20 {'network': 2818, 'gpu': 2253, 'dram': 2329} seconds 10.87
+step 11 layer 24 {'network': 2824, 'gpu': 2258, 'dram': 2358} seconds 14.83
+step 11 layer 28 {'network': 2831, 'gpu': 2261, 'dram': 2388} seconds 18.71
+step 11 layer 32 {'network': 2839, 'gpu': 2269, 'dram': 2412} seconds 22.65
+step 11 layer 36 {'network': 2844, 'gpu': 2285, 'dram': 2431} seconds 25.92
+step 11 layer 40 {'network': 2845, 'gpu': 2305, 'dram': 2450} seconds 26.81
+step 11 layer 44 {'network': 2848, 'gpu': 2325, 'dram': 2467} seconds 28.38
+step 11 layer 48 {'network': 2853, 'gpu': 2333, 'dram': 2494} seconds 30.45
+generated 11 315 ' Paris. The capital of Germany is Berlin. The capital of' {'step': 11, 'token': 315, 'seconds': 30.507488599978387, 'requests': {'network': 54, 'gpu': 129, 'dram': 297}, 'top5': [315, 3283, 198, 715, 421]}

@@ -1,0 +1,81 @@
+[
+  {
+    "tag": "cold",
+    "unique": 2853,
+    "requests": 5280,
+    "counts": {
+      "dram": 2494,
+      "repeat": 4105,
+      "network": 1175,
+      "gpu": 1611
+    },
+    "vram_pct": 30.511363636363637,
+    "memory_pct": 77.74621212121212,
+    "local_pct": 77.74621212121212,
+    "within_run_repeat_pct": 77.74621212121212,
+    "ttft": 607.9493835999165,
+    "decode_tps": 0.02098119736008951,
+    "uploaded_MB_per_step": 2098.486551272727,
+    "total_s": 1132.4365440000547,
+    "text": " Paris. The capital of Germany is Berlin. The capital of"
+  },
+  {
+    "tag": "local",
+    "unique": 2853,
+    "requests": 5280,
+    "counts": {
+      "dram": 2051,
+      "repeat": 4105,
+      "ssd": 1175,
+      "gpu": 2054
+    },
+    "vram_pct": 38.90151515151515,
+    "memory_pct": 77.74621212121212,
+    "local_pct": 100.0,
+    "within_run_repeat_pct": 77.74621212121212,
+    "ttft": 25.94628739997279,
+    "decode_tps": 0.41838464435181333,
+    "uploaded_MB_per_step": 1845.1124596363638,
+    "total_s": 52.48604620003607,
+    "text": " Paris. The capital of Germany is Berlin. The capital of"
+  },
+  {
+    "tag": "warm",
+    "unique": 2853,
+    "requests": 5280,
+    "counts": {
+      "dram": 2920,
+      "repeat": 4105,
+      "gpu": 2360
+    },
+    "vram_pct": 44.696969696969695,
+    "memory_pct": 100.0,
+    "local_pct": 100.0,
+    "within_run_repeat_pct": 77.74621212121212,
+    "ttft": 6.915534900035709,
+    "decode_tps": 0.7659784621833701,
+    "uploaded_MB_per_step": 1670.0955927272728,
+    "total_s": 21.478190299938433,
+    "text": " Paris. The capital of Germany is Berlin. The capital of"
+  },
+  {
+    "tag": "ram12",
+    "unique": 2853,
+    "requests": 5280,
+    "counts": {
+      "dram": 1860,
+      "repeat": 4105,
+      "ssd": 1366,
+      "gpu": 2054
+    },
+    "vram_pct": 38.90151515151515,
+    "memory_pct": 74.12878787878788,
+    "local_pct": 100.0,
+    "within_run_repeat_pct": 77.74621212121212,
+    "ttft": 18.381217899965122,
+    "decode_tps": 0.5489505410587571,
+    "uploaded_MB_per_step": 1845.1124596363638,
+    "total_s": 38.63603139994666,
+    "text": " Paris. The capital of Germany is Berlin. The capital of"
+  }
+]
