@@ -9,12 +9,13 @@ E=6*M
 meta=json.loads(Path('meta.json').read_text())
 def floats(buf):
     return (np.frombuffer(buf,np.uint16).astype(np.uint32)<<16).view(np.float32)
-def get(key):
+def raw(key):
     f,a,n,shape,dt=meta[key]
     if n>100000000:b=b''.join((ROOT/(key+'.'+str(i))).read_bytes() for i in range(0,n,32*M))
     else:b=(ROOT/key).read_bytes()
     assert len(b)==n
-    return floats(b).reshape(shape)
+    return b
+def get(key):return floats(raw(key)).reshape(meta[key][3])
 def path(k):return ROOT/'experts'/str(k)
 def retrieve(k):
     file=path(k)

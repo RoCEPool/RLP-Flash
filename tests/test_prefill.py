@@ -61,7 +61,7 @@ class Emulated(run.Pool):
     def __init__(self,*a):
         super().__init__(*a)
         self.limit=300
-    def open(self,cap):
+    def open(self,cap,dense='none',bits=4):
         self.capacity=cap=min(cap,400)
         self.batch=min(64,cap//10)
         self.vram={}
@@ -169,6 +169,48 @@ if __name__=='__main__':
         assert [k for k,_ in one.pool.trace]==[k for k,_ in two.pool.trace]
     print(f'24-token prompt, 8 layers: max relative difference {worst:.1e}, same routes')
     run.STORE.close()
+
+    # Shared matrices on the GPU: packing numerics and the decoder wiring, with INT8 emulated in NumPy.
+    from dense import pack_np,unpack_np,size,LEVELS
+    v=rng.standard_normal(64*4096).astype(np.float32)
+    for bits,limit in ((8,.01),(4,.15)):
+        b=pack_np(v,bits)
+        assert len(b)==size(len(v),bits)
+        err=np.linalg.norm(unpack_np(b,len(v),bits)-v)/np.linalg.norm(v)
+        assert err<limit,(bits,err)
+        print(f'INT{bits} packing relative error {err:.4f}')
+    class EmuDense:
+        seconds=0
+        def __init__(self):
+            self.at={f'model.layers.{l}.{n}':(None,*get(f'model.layers.{l}.{n}').shape) for l in range(4) for n in LEVELS['all'] if (l+1)%4==0 or 'linear' in n}
+            self.at={k:v for k,v in self.at.items() if ('self_attn' in k)==((int(k.split('.')[2])+1)%4==0)}
+            self.w={}
+        def mm(self,key,x):
+            _,rows,cols=self.at[key]
+            if key not in self.w:self.w[key]=unpack_np(pack_np(get(key),8),rows*cols,8).reshape(rows,cols)
+            return np.ascontiguousarray(x,np.float32).reshape(-1,cols)@self.w[key].T
+    run.STORE=Store(QDIR,PACKED,reserve=0)
+    with ThreadPoolExecutor(10) as th:
+        x=get('model.embed_tokens.weight')[rng.integers(0,VOCAB,6)]
+        nets=[]
+        shared=EmuDense()
+        for dense,batch in ((False,False),(True,False),(True,True)):
+            p=Emulated(th,240,100)
+            if dense:p.dense=shared
+            nets.append(model.Next(p,batch))
+        ys=[x,x,x]
+        for l in range(4):
+            ys=[n.layer_batch(l,y) if n.batch else np.stack([n.layer(l,t) for t in y]) for n,y in zip(nets,ys)]
+        a,b,c2=ys
+        assert np.abs(b-c2).max()/np.abs(b).max()<1e-4
+        gap=float(np.linalg.norm(a-b)/np.linalg.norm(a))
+        assert gap<.1,gap
+        assert len(nets[1].dense.w)==len(nets[1].dense.at)==8
+        del nets,shared,ys,a,b,c2,p
+        import gc
+        gc.collect()
+    run.STORE.close()
+    print(f'shared matrices through the packed path: batch and single-token agree; INT8 against FP32 after 4 layers {gap:.4f}')
 
     # 3. The command-line path and the benchmark's own bookkeeping, with the run executed in-process.
     import bench

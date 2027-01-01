@@ -43,7 +43,12 @@ class GPU:
         self.call('cuModuleGetFunction',R(self.fn),mod,b'pack4')
         self.prefill=P()
         self.call('cuModuleGetFunction',R(self.prefill),mod,b'experts')
+        self.dense4,self.dense8=P(),P()
+        self.call('cuModuleGetFunction',R(self.dense4),mod,b'dense4')
+        self.call('cuModuleGetFunction',R(self.dense8),mod,b'dense8')
         self.mod=mod
+        # Tokens per kernel launch. 64 keeps one launch far below the Windows display-driver watchdog on a laptop GPU.
+        self.batch=64
         self.allocated=0
         self.x=self.alloc(16<<20)
         self.y=self.alloc(16<<20)

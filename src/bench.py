@@ -21,12 +21,13 @@ PROMPTS=[('capital','The capital of France is',False),
     ('sky','Explain in one sentence why the sky is blue.',True),
     ('code','Write a Python function that reverses a string.',True),
     ('tokyo','日本の首都はどこですか。',True)]
-def one(stamp,name,prompt,online,mode,tokens):
+def one(stamp,name,prompt,online,mode,tokens,extra=()):
     tag=f'bench-{stamp}-{name}-{mode}'
     text=Path(tag+'.prompt.txt')
     text.write_text(prompt,encoding='utf-8')
-    cmd=[sys.executable,'-B','run.py','--tag',tag,'--prompt-file',str(text),'--tokens',str(tokens),'--prefill',mode[:5].rstrip('0123456789')]
+    cmd=[sys.executable,'-B','run.py','--tag',tag,'--prompt-file',str(text),'--tokens',str(tokens),'--prefill','seq' if mode.startswith('seq') else 'batch']
     if online:cmd.append('--online')
+    cmd+=extra
     with open(tag+'.log','w',encoding='utf-8') as log:
         code=subprocess.call(cmd,stdout=log,stderr=subprocess.STDOUT)
     if code:raise RuntimeError(f'{tag} failed, see {tag}.log')
@@ -36,14 +37,43 @@ def one(stamp,name,prompt,online,mode,tokens):
     return dict(tag=tag,prompt=name,prompt_tokens=len(d['prompt']),mode=mode,online=online,ttft=a['ttft'],load=d['load_seconds'],
         prefill_tokens_per_s=len(d['prompt'])/a['ttft'],prefill_stages=first['stages'],prefill_requests=first['requests'],
         decode_tps=a['decode_tps'],decode_stages_per_token=decode,gpu_hit_pct=a['vram_pct'],
-        upload_MB_per_token=a['uploaded_MB_per_step'],packs=a['pack_count'],tokens=d['tokens'],text=d['text'])
+        upload_MB_per_token=a['uploaded_MB_per_step'],slots=d['capacity'],dense_check=d.get('dense_check',{}),
+        top1=[r['top5_logits'][0] for r in d['rows']],margin=[r['top5_logits'][0]-r['top5_logits'][1] for r in d['rows']],packs=a['pack_count'],tokens=d['tokens'],text=d['text'])
+SWEEP=[('slots1920',['--cap','1920']),('slots-all',['--cap','0']),
+    ('in-int4',['--cap','0','--dense','in']),('linear-int4',['--cap','0','--dense','linear']),
+    ('all-int4',['--cap','0','--dense','all']),('in-int8',['--cap','0','--dense','in','--dense-bits','8'])]
+def sweep(stamp,tokens):
+    """GPU memory split between expert slots and shared matrices, default prompt, offline."""
+    rows=[]
+    lines=['| Config | Slots | Load (s) | First token (s) | Decode tokens/s | cpu | dense | gpu | GPU hits | MB/token | Same tokens | Top-1 logit drift | Smallest margin | Quantization error |','|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---|']
+    for name,extra in SWEEP:
+        print('running',name,flush=True)
+        try:r=one(stamp,'capital','The capital of France is',False,'batch-'+name,tokens,extra)
+        except Exception as e:
+            print('failed',name,e,flush=True)
+            lines.append(f'| {name} | failed: {e} |')
+            continue
+        rows.append(r)
+        base,s=rows[0],r['decode_stages_per_token']
+        same=r['tokens']==base['tokens']
+        drift=max(abs(a-b) for a,b in zip(r['top1'],base['top1'])) if same else float('nan')
+        q=', '.join(f"{k.split('.')[-2]} {v['quantization_error']:.3f}" for k,v in r['dense_check'].items()) or '-'
+        lines.append(f"| {name} | {r['slots']} | {r['load']:.2f} | {r['ttft']:.2f} | {r['decode_tps']:.3f} | {s['cpu']:.3f} | {s.get('dense',0):.3f} | {s['gpu']:.3f} | {r['gpu_hit_pct']:.2f}% | {r['upload_MB_per_token']:.1f} | {'yes' if same else 'NO'} | {drift:.3f} | {min(r['margin']):.3f} | {q} |")
+        print(lines[-1],flush=True)
+        Path(f'sweep-{stamp}.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False),encoding='utf-8')
+        Path(f'sweep-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    print('\n'.join(lines))
 if __name__=='__main__':
     ap=argparse.ArgumentParser()
     ap.add_argument('--long',action='store_true')
     ap.add_argument('--base',action='store_true',help='default prompt only, offline, no downloads')
     ap.add_argument('--tokens',type=int,default=12)
+    ap.add_argument('--sweep',action='store_true',help='compare GPU memory splits instead of prefill modes')
     args=ap.parse_args()
     stamp=time.strftime('%Y%m%d-%H%M%S')
+    if args.sweep:
+        sweep(stamp,args.tokens)
+        raise SystemExit
     rows=[]
     def save():
         Path(f'bench-{stamp}.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False),encoding='utf-8')

@@ -14,22 +14,30 @@ def soft(x):
     v=np.exp(x-np.max(x,axis=-1,keepdims=True))
     return v/v.sum(axis=-1,keepdims=True)
 def unit(x):return x/np.sqrt((x*x).sum(-1,keepdims=True)+1e-6)
-def preload(threads):
+def preload(threads,skip=()):
     """Read and widen every shared tensor up front, in parallel, so the first token does not wait for them one layer at a time."""
     t=time.perf_counter()
-    list(threads.map(get,[k for k in meta if '.experts.' not in k]))
+    list(threads.map(get,[k for k in meta if '.experts.' not in k and k not in skip]))
     return time.perf_counter()-t
 class Next:
     def __init__(self,pool,batch=True):
         self.pool=pool
         self.batch=batch
+        self.dense=getattr(pool,'dense',None)
         self.conv=np.zeros((48,8192,4),np.float32)
         self.state=np.zeros((48,32,128,128),np.float32)
         self.kv=[[] for _ in range(48)]
         self.routes=[]
+    def mv(self,key,x):
+        """W @ x, on the GPU when the matrix lives there."""
+        if self.dense and key in self.dense.at:return self.dense.mm(key,x)[0]
+        return get(key)@x
+    def mm(self,key,x):
+        if self.dense and key in self.dense.at:return self.dense.mm(key,x)
+        return x@get(key).T
     def linear(self,l,x,p):
         def w(k):return get(p+'linear_attn.'+k)
-        return w('out_proj.weight')@self.recur(l,w('in_proj_qkvz.weight')@x,w('in_proj_ba.weight')@x,w)
+        return self.mv(p+'linear_attn.out_proj.weight',self.recur(l,self.mv(p+'linear_attn.in_proj_qkvz.weight',x),w('in_proj_ba.weight')@x,w))
     def recur(self,l,qkvz,ba,w):
         q,k,v,z=np.split(qkvz.reshape(16,-1),[128,256,512],1)
         b,a=np.split(ba.reshape(16,4),2,1)
@@ -48,14 +56,14 @@ class Next:
         return y.ravel()
     def linear_batch(self,l,x,p):
         def w(k):return get(p+'linear_attn.'+k)
-        qkvz=x@w('in_proj_qkvz.weight').T
+        qkvz=self.mm(p+'linear_attn.in_proj_qkvz.weight',x)
         ba=x@w('in_proj_ba.weight').T
         y=np.stack([self.recur(l,a,b,w) for a,b in zip(qkvz,ba)])
-        return y@w('out_proj.weight').T
+        return self.mm(p+'linear_attn.out_proj.weight',y)
     def attention_batch(self,l,x,p):
         def w(k):return get(p+'self_attn.'+k+'.weight')
         n,old=len(x),len(self.kv[l])
-        q,g=np.split((x@w('q_proj').T).reshape(n,16,512),2,axis=2)
+        q,g=np.split(self.mm(p+'self_attn.q_proj.weight',x).reshape(n,16,512),2,axis=2)
         k=(x@w('k_proj').T).reshape(n,2,256)
         v=(x@w('v_proj').T).reshape(n,2,256)
         t=(old+np.arange(n,dtype=np.float32))[:,None,None]*(10000000.**(-np.arange(32,dtype=np.float32)/32))
@@ -77,7 +85,7 @@ class Next:
                 s=(q[a:a+m,h].reshape(m*8,256)@keys[:,h].T).reshape(m,8,-1)/16
                 s[np.broadcast_to(hide[:,None,:],s.shape)]=-np.inf
                 y[a:a+m,h]=(soft(s).reshape(m*8,-1)@vals[:,h]).reshape(m,8,256)
-        return (y.reshape(n,16,256)*sig(g)).reshape(n,-1)@w('o_proj').T
+        return self.mm(p+'self_attn.o_proj.weight',(y.reshape(n,16,256)*sig(g)).reshape(n,-1))
     def layer_batch(self,l,x):
         """All prompt tokens of one layer. Each weight matrix is read once for the whole prompt."""
         p=f'model.layers.{l}.'
@@ -95,7 +103,7 @@ class Next:
         return x.astype(np.float32,copy=False)
     def attention(self,l,x,p):
         def w(k):return get(p+'self_attn.'+k+'.weight')
-        q,g=np.split((w('q_proj')@x).reshape(16,512),2,axis=1)
+        q,g=np.split(self.mv(p+'self_attn.q_proj.weight',x).reshape(16,512),2,axis=1)
         k=(w('k_proj')@x).reshape(2,256)
         v=(w('v_proj')@x).reshape(2,256)
         t=len(self.kv[l])*(10000000.**(-np.arange(32,dtype=np.float32)/32))
@@ -109,7 +117,7 @@ class Next:
         keys,vals=np.array(self.kv[l]).transpose(1,0,2,3)
         scores=soft(np.einsum('hgd,shd->hgs',q,keys)/16)
         y=np.einsum('hgs,shd->hgd',scores,vals).reshape(16,256)*sig(g)
-        return w('o_proj')@y.ravel()
+        return self.mv(p+'self_attn.o_proj.weight',y.ravel())
     def layer(self,l,x):
         p=f'model.layers.{l}.'
         u=norm(x,get(p+'input_layernorm.weight'))
@@ -126,7 +134,7 @@ class Next:
         return x
     def generate(self,ids,n,tag,tokenizer):
         pool=self.pool
-        load=preload(pool.threads)
+        load=preload(pool.threads,self.dense.at if self.dense else ())
         print('shared weights loaded',round(load,2),flush=True)
         embed=get('model.embed_tokens.weight')
         head=get('lm_head.weight')
@@ -138,6 +146,7 @@ class Next:
         for i in range(n):
             before=pool.stats.copy()
             spent=pool.seconds.copy()
+            shared=self.dense.seconds if self.dense else 0
             tick=time.perf_counter()
             for l in range(48):
                 if self.batch and len(x)>1:x=self.layer_batch(l,x)
@@ -151,10 +160,12 @@ class Next:
             seconds=time.perf_counter()-tick
             # Where the step went. cpu is attention, routing and shared experts: the step minus the other stages.
             stages={k:pool.seconds[k]-spent[k] for k in ('read','pack','upload','gpu')}
+            if self.dense:
+                stages['dense']=self.dense.seconds-shared
             stages['head']=time.perf_counter()-mark
             stages['cpu']=seconds-sum(stages.values())
             row=dict(step=i,token=token,seconds=seconds,requests=dict(pool.stats-before),
-                     top5=np.argsort(-logits)[:5].tolist(),stages=stages)
+                     top5=np.argsort(-logits)[:5].tolist(),top5_logits=np.sort(logits)[:-6:-1].tolist(),stages=stages)
             rows.append(row)
             report=dict(gpu=pool.g.name,capacity=pool.capacity,dram_slots=pool.limit,model_bytes=size,
                 load_seconds=load,prompt=ids,tokens=result,text=tokenizer.decode(result),rows=rows,elapsed=time.perf_counter()-start)

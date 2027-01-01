@@ -3,6 +3,7 @@ from next import Next,Tokenizer,silu
 from cache import *
 from packing import pack,unpack,PACKED,QDIR
 from store import Store
+from dense import Dense,LEVELS
 import argparse,heapq
 STORE=None
 def lookup(k):
@@ -11,9 +12,10 @@ def lookup(k):
     return retrieve(k)
 
 class Pool:
-    def __init__(self,threads,cap,bonus):
+    def __init__(self,threads,cap,bonus,dense='none',bits=4):
         self.threads=threads
-        self.open(cap)
+        self.dense=None
+        self.open(cap,dense,bits)
         self.limit=4096
         self.host=OrderedDict()
         self.gcache={}
@@ -30,14 +32,18 @@ class Pool:
         self.packs=0
         # Seconds by stage: read (waiting for files or downloads), pack, upload, gpu (expert kernels).
         self.seconds=Counter()
-    def open(self,cap):
+    def open(self,cap,dense,bits):
         self.g=g=GPU()
-        self.capacity=min(cap,(g.free()-160*M)//PACKED)
+        if LEVELS[dense]:
+            t=time.perf_counter()
+            self.dense=Dense(g,self.threads,dense,bits)
+            print('shared matrices on GPU',len(self.dense.at),'bytes',g.allocated,'seconds',round(time.perf_counter()-t,2),flush=True)
+        # cap 0 takes every slot that fits beside the shared matrices.
+        self.capacity=min(cap or 1<<30,(g.free()-160*M)//PACKED)
         if self.capacity<32:raise MemoryError()
         self.base=g.alloc(self.capacity*PACKED)
-        # Tokens per kernel launch. Every expert of a batch stays resident until the launch.
-        # 64 keeps one launch far below the Windows display-driver watchdog on a laptop GPU.
-        self.batch=min(64,self.capacity//10)
+        # Every expert of a batch stays resident until the launch.
+        self.batch=min(g.batch,self.capacity//10)
         self.ids=g.alloc(40*self.batch)
         self.tmp=g.alloc(10*512*4*self.batch)
         print('slots',self.capacity,'batch',self.batch,'CUDA allocation',g.allocated,flush=True)
@@ -131,7 +137,9 @@ def main(argv=None):
     global STORE
     ap=argparse.ArgumentParser()
     ap.add_argument('--tag',required=True)
-    ap.add_argument('--cap',type=int,default=1920)
+    ap.add_argument('--cap',type=int,default=1920,help='GPU expert slots. 0 uses all free GPU memory')
+    ap.add_argument('--dense',choices=list(LEVELS),default='none',help='shared projection matrices evaluated on the GPU')
+    ap.add_argument('--dense-bits',type=int,choices=[4,8],default=4)
     ap.add_argument('--bonus',type=int,default=100)
     ap.add_argument('--online',action='store_true')
     ap.add_argument('--prompt',default='The capital of France is')
@@ -146,11 +154,12 @@ def main(argv=None):
     STORE=Store(QDIR,PACKED)
     print('expert pack',len(STORE),'adopted',STORE.ingested,flush=True)
     with ThreadPoolExecutor(10) as th:
-        p=Pool(th,args.cap,args.bonus)
+        p=Pool(th,args.cap,args.bonus,args.dense,args.dense_bits)
         try:
             ids=tok.encode(prompt).ids
             data=Next(p,batch=args.prefill=='batch').generate(ids,args.tokens,args.tag,tok)
             data.update(validation=p.check(),check_seconds=p.seconds['check'],pack_count=p.packs,expert_bytes=PACKED,explicit_cuda_bytes=p.g.allocated,bonus=args.bonus,
+                dense=args.dense,dense_bits=args.dense_bits,dense_check=p.dense.check() if p.dense else {},
                 prefill=args.prefill,prefill_group=p.batch if args.prefill=='batch' else 1)
             Path(args.tag+'.json').write_text(json.dumps(data,indent=2))
         finally:
