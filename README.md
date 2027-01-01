@@ -50,15 +50,25 @@ Run these commands from the same directory after the default prompt has complete
 
 Use a unique tag for each custom run, for example `& $py run.py --online --tag custom1 --prompt "Explain gravity" --tokens 32`. Reports and traces are written under `src`. The default cache is `~/.cache/rlp/9c7f2fbe`. The host pool holds up to 4,096 packed experts.
 
-## 0.7 work in progress: time to first token
+## 0.7 work in progress
 
-This branch changes prefill. It has passed the GPU-free test below and has not yet been timed on the ThinkPad.
+Measured on the tested ThinkPad with the default prompt, offline. Output token IDs match 0.6 in every row.
 
-- **Batch prefill.** Each layer handles every prompt token before the next layer starts. Shared weights are read once per prompt, and the routed experts of up to 64 tokens run in one kernel launch. `--prefill seq` keeps the 0.6 token-by-token path for comparison.
-- **Expert pack.** Packed experts live in one append-only file, `experts.pack`, read through one handle per thread. Experts saved one file each by 0.6 are adopted on the first run and left in place.
-- **Stage timings.** Every step records seconds for `read`, `pack`, `upload`, `gpu`, `head` and `cpu`.
+**Time to first token.** Shared weights load in parallel before the prompt runs (about 5.5 s), and prefill handles every prompt token of a layer together. Load plus first token fell from 15.0 to 16.7 s to 9.6 to 9.9 s. `--prefill seq` keeps the 0.6 token-by-token path.
 
-`python tests/test_prefill.py` compares both prefill paths on synthetic weights with the CUDA calls emulated in NumPy: same tokens, same routes, and the auditor accepts both traces. On the laptop, `& $py bench.py` runs the default prompt through both paths twice, then three more prompts online, and writes one table. Add `--long` for a long passage, which downloads many more experts.
+**Decode speed against GPU hit rate.** `--dense linear` moves the linear-attention projection matrices from NumPy to the GPU, packed to INT4 or INT8 (`--dense-bits`). Those matrices take GPU memory from the expert cache. Medians of three runs each:
+
+| Configuration | Expert slots | Decode tokens/s | First token (s) | Load (s) | Decode GPU hits | Expert MB/token |
+|---|---:|---:|---:|---:|---:|---:|
+| `--cap 0` | 1,945 | 1.10 | 4.03 | 5.29 | 73.62% | 211.6 |
+| `--cap 0 --dense linear` | 1,490 | 1.49 | 2.85 | 3.45 | 61.59% | 308.1 |
+| `--cap 0 --dense linear --dense-bits 8` | 1,128 | 1.48 | 2.83 | 3.53 | 53.43% | 373.6 |
+
+Packed shared matrices differ from BF16 by about 4% of the output norm at INT4 and 0.2% at INT8. They changed a few routes on this prompt, so a prompt cached by an earlier run may fetch some experts again. Moving the attention projections as well (`--dense all`) was slower than `linear`. The default stays `--dense none` with 1,920 slots.
+
+Every step records seconds for `read`, `pack`, `upload`, `gpu`, `dense`, `head` and `cpu`. Packed experts live in one append-only file, `experts.pack`; experts saved one file each by 0.6 are adopted on the first run.
+
+`python tests/test_prefill.py` checks both prefill paths, eviction and the packed shared-matrix path on synthetic weights without a GPU. On the laptop, `& $py bench.py --base` compares the prefill paths, `& $py bench.py --sweep` compares GPU memory splits, and `& $py diag.py` checks the shared-matrix kernels against NumPy.
 
 ## Implementation
 

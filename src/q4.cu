@@ -32,7 +32,7 @@ extern "C" __global__ void pack4(const word* src,byte* dst){
     if(!lane)((word*)dst)[row]=h;
     dst[98304+32*row+lane]=(quant(x,s)+8)|((quant(y,s)+8)<<4);
 }
-__device__ float dot4(const byte* a,int first,const float* x,int n){
+__device__ float dot4(const byte* a,int base,int first,const float* x,int n){
     float s=0;
     int lane=threadIdx.x%32;
     for(int j=0;j<n;j+=64){
@@ -40,7 +40,7 @@ __device__ float dot4(const byte* a,int first,const float* x,int n){
         float scale;
         word h=((const word*)a)[g];
         asm("cvt.f32.f16 %0, %1;" : "=f"(scale) : "h"(h));
-        int z=a[98304+g*32+lane];
+        int z=a[base+g*32+lane];
         s+=scale*(((z&15)-8)*x[j+lane]+((z>>4)-8)*x[j+lane+32]);
     }
     for(int d=16;d;d/=2)s+=__shfl_down_sync(0xffffffff,s,d);
@@ -50,13 +50,37 @@ extern "C" __global__ void experts(const byte* pool,const int* ids,const float* 
     int i=blockIdx.x*4+threadIdx.x/32,t=blockIdx.y;
     const byte* a=pool+(long long)ids[t]*1671168;
     if(down){
-        float s=dot4(a,i*512,x+t*512,512);
+        float s=dot4(a,98304,i*512,x+t*512,512);
         if(threadIdx.x%32==0)y[t*2048+i]=s;
     }else{
         // Ten experts share one token. Tokens of a batch are 2048 floats apart.
         const float* v=x+(t/10)*2048;
-        float g=dot4(a,1048576+i*2048,v,2048);
-        float u=dot4(a,2097152+i*2048,v,2048);
+        float g=dot4(a,98304,1048576+i*2048,v,2048);
+        float u=dot4(a,98304,2097152+i*2048,v,2048);
         if(threadIdx.x%32==0)y[t*512+i]=u*g/(1.f+expf(-g));
     }
+}
+// Shared projection matrices. groups scales of FP16, then the codes. One row of y per warp, one token per blockIdx.y.
+__device__ float dot8(const byte* a,int base,int first,const float* x,int n){
+    float s=0;
+    int lane=threadIdx.x%32;
+    const signed char* q=(const signed char*)a+base+first;
+    for(int j=0;j<n;j+=64){
+        float scale;
+        word h=((const word*)a)[(first+j)/64];
+        asm("cvt.f32.f16 %0, %1;" : "=f"(scale) : "h"(h));
+        s+=scale*(q[j+lane]*x[j+lane]+q[j+lane+32]*x[j+lane+32]);
+    }
+    for(int d=16;d;d/=2)s+=__shfl_down_sync(0xffffffff,s,d);
+    return s;
+}
+extern "C" __global__ void dense4(const byte* w,const float* x,float* y,int cols,int rows,int groups){
+    int i=blockIdx.x*4+threadIdx.x/32,t=blockIdx.y;
+    float s=dot4(w,2*groups,i*cols,x+t*cols,cols);
+    if(threadIdx.x%32==0)y[t*rows+i]=s;
+}
+extern "C" __global__ void dense8(const byte* w,const float* x,float* y,int cols,int rows,int groups){
+    int i=blockIdx.x*4+threadIdx.x/32,t=blockIdx.y;
+    float s=dot8(w,2*groups,i*cols,x+t*cols,cols);
+    if(threadIdx.x%32==0)y[t*rows+i]=s;
 }
