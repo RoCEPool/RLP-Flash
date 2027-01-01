@@ -18,6 +18,12 @@ def start(dense='linear',bits=4,cap=0,online=False,warm=True):
     info=dict(slots=pool.capacity,dense=dense,dense_bits=bits,load_seconds=preload(threads,pool.dense.at if pool.dense else ()))
     if warm:info['warm_experts'],info['warm_seconds']=pool.warm()
     return pool,Tokenizer.from_file('tokenizer.json'),info
+def replay(q,text,cps):
+    """Stand-in for the keyboard: types text at cps characters a second, presses Enter, then quits with an empty line."""
+    for ch in text+'\r':
+        time.sleep(1/cps)
+        q.put(ch)
+    q.put('\r')
 def keyboard(q):
     import msvcrt
     while True:
@@ -31,18 +37,20 @@ if __name__=='__main__':
     ap.add_argument('--cap',type=int,default=0)
     ap.add_argument('--online',action='store_true',help='download experts that are not cached yet')
     ap.add_argument('--tokens',type=int,default=64)
+    ap.add_argument('--replay',help='type this text automatically instead of reading the keyboard')
+    ap.add_argument('--cps',type=float,default=5)
     a=ap.parse_args()
     pool,tok,info=start(a.dense,a.dense_bits,a.cap,a.online)
     print('ready',info,flush=True)
     s=Session(pool,tok)
     q=queue.Queue()
-    threading.Thread(target=keyboard,args=(q,),daemon=True).start()
+    threading.Thread(target=replay if a.replay else keyboard,args=(q,a.replay,a.cps) if a.replay else (q,),daemon=True).start()
     write=lambda t:(sys.stdout.write(t),sys.stdout.flush())
     try:
         while True:
             write('\n> ')
             s.reset()
-            text,entered=[],None
+            text,entered,missing=[],None,None
             while entered is None:
                 try:chars=[q.get(timeout=.02)]
                 except queue.Empty:chars=[]
@@ -58,21 +66,30 @@ if __name__=='__main__':
                         text.append(ch)
                         write(ch)
                 # Nothing new was typed in the last moment: use the time to run the stable part of the prompt.
-                if entered is None and not chars and text:s.advance(''.join(text))
+                if entered is None and not chars and text and not missing:
+                    try:s.advance(''.join(text))
+                    except RuntimeError as e:missing=e
             prompt=''.join(text)
             if not prompt.strip():break
             ahead=len(s.fed)
-            logits=s.finish(prompt)
+            try:
+                if missing:raise missing
+                logits=s.finish(prompt)
+            except RuntimeError as e:
+                print(f'\n[{e}. This prompt needs experts that are not cached yet: start with --online to download them.]',flush=True)
+                continue
             first=time.perf_counter()-entered
             write('\n')
             out,shown=[],''
-            for token in s.generate(logits,a.tokens):
-                out.append(token)
-                now=tok.decode(out)
-                write(now[len(shown):])
-                shown=now
+            try:
+                for token in s.generate(logits,a.tokens):
+                    out.append(token)
+                    now=tok.decode(out)
+                    write(now[len(shown):])
+                    shown=now
+            except RuntimeError as e:print(f'\n[stopped: {e}. Start with --online to download experts.]',flush=True)
             total=time.perf_counter()-entered
-            print(f'\n[{ahead} of {len(s.fed)-len(out)+1} prompt tokens ran while typing | first token {first:.2f} s after Enter | '
+            print(f'\n[{ahead} of {len(s.fed)} prompt tokens ran while typing | first token {first:.2f} s after Enter | '
                   f'{(len(out)-1)/max(total-first,1e-9):.2f} tokens/s | rollbacks {s.rollbacks}]',flush=True)
     except KeyboardInterrupt:pass
     finally:
