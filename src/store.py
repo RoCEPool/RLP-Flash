@@ -45,13 +45,16 @@ class Store:
     def view(self,k):
         """The packed expert as a window on the memory-mapped pack. No copy: the operating system's file cache is the RAM tier."""
         i=self.pos[k]
-        if i>=self.mapped:
+        if i>=self.mapped:self.remap()
+        return self.arr[i*self.size:(i+1)*self.size]
+    def remap(self):
+        with self.lock:
+            if self.pack.stat().st_size<=self.mapped*self.size:return
             f=open(self.pack,'rb')
             m=mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ)
             self.maps.append((f,m))
-            self.arr=np.frombuffer(m,np.uint8)
-            self.mapped=len(self.arr)//self.size
-        return self.arr[i*self.size:(i+1)*self.size]
+            arr=np.frombuffer(m,np.uint8)
+            self.arr,self.mapped=arr,len(arr)//self.size
     def touch(self,first,count=1):
         """Read records first..first+count-1 so that their pages are in the file cache. Safe from any thread."""
         f=getattr(self.local,'f',None)
@@ -64,6 +67,10 @@ class Store:
             n=f.readinto(memoryview(buf)[:min(left,len(buf))])
             if not n:raise IOError(('short expert read',first))
             left-=n
+        # The read filled the file cache. Touching one byte per page through the mapping also enters those pages
+        # in this process's page table here, on a background thread, so the upload does not pay for it.
+        if first+count>self.mapped:self.remap()
+        self.arr[first*self.size:(first+count)*self.size:4096].max()
     def add(self,k,b):
         assert len(b)==self.size
         with self.lock:

@@ -137,6 +137,7 @@ if __name__=='__main__':
     s.add(9,expert(9))
     assert bytes(s.view(9))==expert(9) and bytes(s.view(7))==expert(7)
     s.touch(0,4)
+    s.touch(3)
     s.close()
     with open(QDIR/'experts.pack','ab') as f:f.write(b'x'*100)          # torn tail from a crash
     s=Store(QDIR,PACKED,reserve=0)

@@ -164,7 +164,9 @@ def extended(stamp):
     off={'RLP_MAX_FETCH':'0'}
     result={}
     def note():Path(f'extended-{stamp}.json').write_text(json.dumps(result,indent=2,ensure_ascii=False),encoding='utf-8')
+    only=[s for s in os.environ.get('RLP_EXTENDED_ONLY','').split(',') if s]
     def step(label,fn):
+        if only and label not in only:return
         print(time.strftime('%H:%M:%S'),label,flush=True)
         try:r=fn()
         except Exception as e:r=dict(error=str(e))
