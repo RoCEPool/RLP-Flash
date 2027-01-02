@@ -16,7 +16,24 @@ def audit(tag):
     overlap=0
     prompt=len(d['prompt'])
     group=d.get('prefill_group',1)
+    ahead=d.get('prefetch',[])
+    turn=0
+    fresh=set()
+    early=0
     for i,(keys,sources) in enumerate(trace):
+        # Guesses uploaded before this request, replayed with the same eviction rule.
+        while turn<len(ahead) and ahead[turn][0]==i:
+            _,put,guesses=ahead[turn]
+            turn+=1
+            for j,key in enumerate(put):
+                if key in cache:raise ValueError((i,key,'prefetch of a resident expert'))
+                if len(cache)==cap:
+                    gone=min(cache.keys()-set(guesses),key=lambda k:(priority[k],cache[k]))
+                    del cache[gone]
+                    fresh.discard(gone)
+                cache[key]=i*10-1+j/100
+                priority[key]=(i+d['bonus']*min(freq[key],3),-10-j)
+                fresh.add(key)
         protect=set(keys)
         if i<pre and group>1:
             # Batch prefill keeps every expert of one kernel launch resident.
@@ -25,9 +42,14 @@ def audit(tag):
         for rank,(key,s) in enumerate(zip(keys,sources)):
             if ((key in cache)!=(s=='gpu')):raise ValueError((i,key,s))
             if i>=pre:hits+=int(s=='gpu')
+            if key in fresh:
+                fresh.discard(key)
+                early+=int(i>=pre)
             if key not in cache:
                 if len(cache)==cap:
-                    del cache[min(cache.keys()-protect,key=lambda k:(priority[k],cache[k]))]
+                    gone=min(cache.keys()-protect,key=lambda k:(priority[k],cache[k]))
+                    del cache[gone]
+                    fresh.discard(gone)
                 cache[key]=i*10+rank
             freq[key]+=1
             priority[key]=(i+d['bonus']*min(freq[key]-1,3),-rank)
@@ -35,7 +57,8 @@ def audit(tag):
     a=metrics(tag)
     assert len(d['validation'])==48 and max(d['validation'])<1e-4
     assert a['counts'].get('gpu',0)==hits
-    a.update(gpu_hits=hits,pass70=10*hits>=7*a['requests'],gpu_slots=cap,
+    assert turn==len(ahead)
+    a.update(prefetch_hits=early,prefetch_uploads=sum(len(p) for _,p,_ in ahead),demand_gpu_pct=100*(hits-early)/a['requests'],gpu_hits=hits,pass70=10*hits>=7*a['requests'],gpu_slots=cap,
         max_kernel_error=max(d['validation']),weight_uploads=a['requests']-hits,
         explicit_cuda_bytes=d['explicit_cuda_bytes'],pack_count=d['pack_count'],
         same_prompt=d['prompt']==baseline['prompt'],same_tokens=d['tokens']==baseline['tokens'],

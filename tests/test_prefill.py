@@ -87,16 +87,30 @@ class Emulated(run.Pool):
             out[t]=w[0].reshape(2048,512)@(model.silu(w[1].reshape(512,2048)@u)*(w[2].reshape(512,2048)@u))
         return out
 
-def generate(tag,prompt,tokens,batch,cap):
+class Guessing(Emulated):
+    """Synthetic weights reuse no experts, so half of each guess list is taken from a reference trace and put in host memory first."""
+    reference=None
+    def prefetch(self,l,guesses):
+        true=[k%512 for k in self.reference[len(self.trace)][0][:6]]
+        mixed=true+[int(g) for g in guesses if int(g) not in true][:6]
+        for i in mixed[:9]:
+            k=l*512+i
+            if k not in self.host:
+                if len(self.host)>=self.limit:self.host.popitem(last=False)
+                self.host[k]=run.lookup(k)[0]
+        return super().prefetch(l,mixed)
+def generate(tag,prompt,tokens,batch,cap,ahead=0,host=None):
     run.STORE=Store(QDIR,PACKED,reserve=0)
     class Tok:
         def decode(self,ids):return ' '.join(map(str,ids))
     with ThreadPoolExecutor(10) as th:
-        p=Emulated(th,cap,100)
+        p=(Guessing if ahead else Emulated)(th,cap,100)
+        p.ahead=ahead
+        p.reference=host
         t=time.perf_counter()
         data=model.Next(p,batch=batch).generate(prompt,tokens,tag,Tok())
         data.update(validation=p.check(),pack_count=p.packs,expert_bytes=PACKED,explicit_cuda_bytes=0,bonus=100,
-            prefill='batch' if batch else 'seq',prefill_group=p.batch if batch else 1)
+            prefill='batch' if batch else 'seq',prefill_group=p.batch if batch else 1,prefetch=p.ahead_log)
         Path(tag+'.json').write_text(json.dumps(data))
     run.STORE.close()
     return data,json.loads(Path(tag+'-trace.json').read_text()),p
@@ -123,11 +137,11 @@ if __name__=='__main__':
     # 1. Legacy files written by 0.6 are adopted into the pack on start.
     QDIR.mkdir(parents=True)
     for k in (7,600,24575):(QDIR/str(k)).write_bytes(expert(k))
-    s=Store(QDIR,PACKED)
+    s=Store(QDIR,PACKED,reserve=0)
     assert s.ingested==3 and s.read(600)==expert(600) and s.read(5) is None
     s.close()
     with open(QDIR/'experts.pack','ab') as f:f.write(b'x'*100)          # torn tail from a crash
-    s=Store(QDIR,PACKED)
+    s=Store(QDIR,PACKED,reserve=0)
     assert len(s)==3 and s.ingested==0 and s.read(24575)==expert(24575)
     s.close()
     print('store: adopt, reopen and torn-tail recovery ok')
@@ -148,12 +162,26 @@ if __name__=='__main__':
         assert pb.launches==48*(-(-n//pb.batch))+48,pb.launches
         top=max(abs(x-y) for r,s in zip(a['rows'],b['rows']) for x,y in zip(r['top5'],s['top5']))
         assert top==0
-        assert set(b['rows'][0]['stages'])=={'read','pack','upload','gpu','head','cpu'}
+        assert set(b['rows'][0]['stages'])=={'read','pack','upload','gpu','prefetch','head','cpu'}
         print(f'slots {cap}: tokens, routes and top-5 identical; audit passed; prefill launches {48*(-(-n//pb.batch))} vs {48*n}')
+
+    # Prefetch: guesses uploaded before the request change neither tokens nor routes, and the auditor can replay them.
+    for cap in (400,40):
+        prompt=rng.integers(0,VOCAB,4).tolist()
+        a,ta,pa=generate(f'plain{cap}',prompt,4,True,cap)
+        b,tb,pb=generate(f'ahead{cap}',prompt,4,True,cap,ahead=12,host=ta)
+        assert a['tokens']==b['tokens'] and [k for k,_ in ta]==[k for k,_ in tb]
+        rows=[residency(f'plain{cap}'),residency(f'ahead{cap}')]
+        assert rows[0]['prefetch_uploads']==0 and rows[1]['prefetch_uploads']==pb.ahead_count['uploads']>0
+        assert rows[1]['prefetch_hits']>0 and rows[1]['vram_pct']>rows[0]['vram_pct']
+        assert abs(rows[1]['demand_gpu_pct']+100*rows[1]['prefetch_hits']/rows[1]['requests']-rows[1]['vram_pct'])<1e-9
+        assert rows[1]['uploaded_MB_per_step']>1.671168*(rows[1]['requests']-rows[1]['gpu_hits'])/3
+        print(f"slots {cap}: prefetch keeps tokens and routes; resident at request {rows[0]['vram_pct']:.1f}% -> {rows[1]['vram_pct']:.1f}%, "
+              f"{pb.ahead_count['hits']} used of {pb.ahead_count['uploads']} guesses uploaded, audit passed")
 
     # 2. Layer outputs agree to float precision on a longer prompt, including the causal attention layers.
     x=get('model.embed_tokens.weight')[rng.integers(0,VOCAB,24)]
-    run.STORE=Store(QDIR,PACKED)
+    run.STORE=Store(QDIR,PACKED,reserve=0)
     with ThreadPoolExecutor(10) as th:
         one,two=model.Next(Emulated(th,240,100),False),model.Next(Emulated(th,240,100),True)
         y=z=x
@@ -241,6 +269,7 @@ if __name__=='__main__':
 
     # 3. The command-line path and the benchmark's own bookkeeping, with the run executed in-process.
     import bench
+    run.Store=lambda folder,size:Store(folder,size,reserve=0)
     class Tok:
         from_file=staticmethod(lambda _:Tok())
         def encode(self,s):return type('R',(),dict(ids=[ord(ch)%VOCAB for ch in s]))

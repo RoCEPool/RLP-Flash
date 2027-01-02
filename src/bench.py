@@ -37,7 +37,8 @@ def one(stamp,name,prompt,online,mode,tokens,extra=(),env=None):
     return dict(tag=tag,prompt=name,prompt_tokens=len(d['prompt']),mode=mode,online=online,ttft=a['ttft'],load=d['load_seconds'],
         prefill_tokens_per_s=len(d['prompt'])/a['ttft'],prefill_stages=first['stages'],prefill_requests=first['requests'],
         decode_tps=a['decode_tps'],decode_stages_per_token=decode,gpu_hit_pct=a['vram_pct'],
-        upload_MB_per_token=a['uploaded_MB_per_step'],slots=d['capacity'],dense_check=d.get('dense_check',{}),
+        upload_MB_per_token=a['uploaded_MB_per_step'],slots=d['capacity'],dense_check=d.get('dense_check',{}),prefetch_hits=a['prefetch_hits'],prefetch_uploads=a['prefetch_uploads'],
+        demand_gpu_pct=a['demand_gpu_pct'],prefetch_count=d.get('prefetch_count',{}),
         top1=[r['top5_logits'][0] for r in d['rows']],margin=[r['top5_logits'][0]-r['top5_logits'][1] for r in d['rows']],packs=a['pack_count'],tokens=d['tokens'],text=d['text'])
 # Quantized shared matrices change some routes, so the first pass may fetch experts. The limit keeps that to about 2 GB a run.
 # Three passes each, because single runs on a laptop in use varied by a quarter.
@@ -64,6 +65,29 @@ def sweep(stamp,tokens):
         Path(f'sweep-{stamp}.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False),encoding='utf-8')
         Path(f'sweep-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     print('\n'.join(lines))
+def ahead(stamp,tokens):
+    """Prefetch guesses per layer, speed profile, expert pack in RAM, default prompt offline. Four runs each."""
+    import statistics
+    rows={}
+    # The laptop alternates between a faster and a slower state from run to run, so each pass uses a different order.
+    for i,order in enumerate(((0,10,12,16),(12,16,0,10),(10,0,16,12),(16,12,10,0)),1):
+        for k in order:
+            print('running prefetch',k,i,flush=True)
+            r=one(stamp,'capital','The capital of France is',False,f'batch-ahead{k}-{i}',tokens,['--cap','0','--dense','linear','--warm','--prefetch',str(k)])
+            rows.setdefault(k,[]).append(r)
+            Path(f'ahead-{stamp}.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False),encoding='utf-8')
+    med=lambda v,f:statistics.median(f(r) for r in v)
+    lines=['| Guesses per layer | Decode tokens/s, four runs | Median | On the GPU when asked | Without counting guesses | Guesses uploaded per token | Used | Expert MB/token | cpu | prefetch | upload | gpu | Same tokens |','|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|']
+    for k,v in sorted(rows.items()):
+        r=v[0]
+        steps=len(r['tokens'])-1
+        used=f"{100*r['prefetch_hits']/r['prefetch_uploads']:.0f}%" if r['prefetch_uploads'] else '-'
+        s=lambda key:med(v,lambda x:x['decode_stages_per_token'].get(key,0))
+        lines.append(f"| {k} | {', '.join(f'{x['decode_tps']:.2f}' for x in v)} | {med(v,lambda x:x['decode_tps']):.2f} | {r['gpu_hit_pct']:.2f}% | {r['demand_gpu_pct']:.2f}% | "
+            f"{r['prefetch_count'].get('uploads',0)/(steps+1):.0f} | {used} | {r['upload_MB_per_token']:.1f} | {s('cpu'):.3f} | {s('prefetch'):.3f} | {s('upload'):.3f} | {s('gpu'):.3f} | "
+            f"{'yes' if all(x['tokens']==rows[0][0]['tokens'] for x in v) else 'NO'} |")
+    Path(f'ahead-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    print('\n'.join(lines))
 def typing(stamp,tokens):
     """First token after Enter: whole prompt at Enter, the same with the expert pack in RAM, and prefill while typing."""
     import statistics
@@ -89,10 +113,14 @@ if __name__=='__main__':
     ap.add_argument('--long',action='store_true')
     ap.add_argument('--base',action='store_true',help='default prompt only, offline, no downloads')
     ap.add_argument('--tokens',type=int,default=12)
+    ap.add_argument('--prefetch',action='store_true',help='compare numbers of prefetch guesses per layer')
     ap.add_argument('--typing',action='store_true',help='first token after Enter with and without prefill while typing')
     ap.add_argument('--sweep',action='store_true',help='compare GPU memory splits instead of prefill modes')
     args=ap.parse_args()
     stamp=time.strftime('%Y%m%d-%H%M%S')
+    if args.prefetch:
+        ahead(stamp,args.tokens)
+        raise SystemExit
     if args.typing:
         typing(stamp,args.tokens)
         raise SystemExit

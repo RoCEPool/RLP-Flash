@@ -30,6 +30,12 @@ class Pool:
         self.bonus=bonus
         self.validation=[]
         self.samples=[]
+        # Prefetch: guesses uploaded before their layer asks. ahead is the number of guesses per layer, 0 turns it off.
+        self.ahead=0
+        self.fresh=set()
+        self.early={}
+        self.ahead_log=[]
+        self.ahead_count=Counter()
         self.packs=0
         # Seconds by stage: read (waiting for files or downloads), pack, upload, gpu (expert kernels).
         self.seconds=Counter()
@@ -45,12 +51,53 @@ class Pool:
         self.base=g.alloc(self.capacity*PACKED)
         # Every expert of a batch stays resident until the launch.
         self.batch=min(g.batch,self.capacity//10)
+        self.ring=[g.pin(PACKED)[1] for _ in range(32)]
+        self.turn=self.queued=0
         self.ids=g.alloc(40*self.batch)
         self.tmp=g.alloc(10*512*4*self.batch)
         print('slots',self.capacity,'batch',self.batch,'CUDA allocation',g.allocated,flush=True)
     def upload(self,slot,b):
-        self.g.call('cuMemcpyHtoD_v2',P(self.base+slot*PACKED),c.c_char_p(b),S(PACKED))
-    def run(self,x,slots):return execute(self,x,slots)
+        """Queue one expert for the GPU from page-locked memory. The copy finishes before any kernel launched after it."""
+        g=self.g
+        if self.queued==len(self.ring):
+            g.call('cuCtxSynchronize')
+            self.queued=0
+        h=self.ring[self.turn]
+        self.turn=(self.turn+1)%len(self.ring)
+        self.queued+=1
+        c.memmove(h,b,PACKED)
+        g.call('cuMemcpyHtoDAsync_v2',P(self.base+slot*PACKED),P(h),S(PACKED),None)
+    def run(self,x,slots):
+        out=execute(self,x,slots)
+        self.queued=0
+        return out
+    def prefetch(self,l,guesses):
+        """Upload the guessed experts of layer l that are in host memory and not on the GPU. Never downloads for a guess."""
+        t=time.perf_counter()
+        keys=[l*512+int(i) for i in guesses]
+        protect=set(keys)
+        put=[]
+        for k in keys:
+            if k in self.gcache:continue
+            b=self.host.get(k)
+            if b is None:
+                if k in STORE and k not in self.early:
+                    if len(self.early)>256:self.early.clear()
+                    self.early[k]=self.threads.submit(lookup,k)
+                continue
+            if len(self.gcache)<self.capacity:slot=len(self.gcache)
+            else:slot=self.gcache.pop(self.victim(protect))
+            self.gcache[k]=slot
+            self.since[k]=len(self.trace)*10-1+len(put)/100
+            self.upload(slot,b)
+            self.priority[k]=(len(self.trace)+self.bonus*min(self.freq[k],3),-10-len(put))
+            heapq.heappush(self.heap,(self.priority[k],self.since[k],k))
+            self.fresh.add(k)
+            put.append(k)
+        if put:
+            self.ahead_log.append([len(self.trace),put,keys])
+            self.ahead_count['uploads']+=len(put)
+        self.seconds['prefetch']+=time.perf_counter()-t
     def pack(self,b):return pack(self.g,b)
     def close(self):self.g.call('cuCtxDestroy_v2',self.g.ctx)
     def warm(self,limit=12288):
@@ -77,7 +124,7 @@ class Pool:
             assert len(set(keys))==10
             for k in keys:
                 if k in self.host:self.host.move_to_end(k)
-                elif k not in self.gcache and k not in jobs:jobs[k]=self.threads.submit(lookup,k)
+                elif k not in self.gcache and k not in jobs:jobs[k]=self.early.pop(k,None) or self.threads.submit(lookup,k)
         slots=[]
         for keys in rows:
             sources=[]
@@ -85,6 +132,9 @@ class Pool:
                 if k in self.gcache:
                     src='gpu'
                     slot=self.gcache[k]
+                    if k in self.fresh:
+                        self.fresh.discard(k)
+                        self.ahead_count['hits']+=1
                 else:
                     if k in jobs:
                         t=clock()
@@ -131,6 +181,10 @@ class Pool:
             if k in protect:held.append(e)
             else:break
         for e in held:heapq.heappush(self.heap,e)
+        if k in self.fresh:
+            # A guess that left the GPU without ever being asked for.
+            self.fresh.discard(k)
+            self.ahead_count['wasted']+=1
         return k
     def check(self):
         t=time.perf_counter()
@@ -149,6 +203,8 @@ def main(argv=None):
     ap.add_argument('--cap',type=int,default=1920,help='GPU expert slots. 0 uses all free GPU memory')
     ap.add_argument('--dense',choices=list(LEVELS),default='none',help='shared projection matrices evaluated on the GPU')
     ap.add_argument('--dense-bits',type=int,choices=[4,8],default=4)
+    ap.add_argument('--prefetch',type=int,default=0,help='experts per layer guessed from the layer input and uploaded before attention runs')
+    ap.add_argument('--warm',action='store_true',help='read the expert pack into RAM before the prompt')
     ap.add_argument('--bonus',type=int,default=100)
     ap.add_argument('--online',action='store_true')
     ap.add_argument('--prompt',default='The capital of France is')
@@ -165,10 +221,13 @@ def main(argv=None):
     with ThreadPoolExecutor(10) as th:
         p=Pool(th,args.cap,args.bonus,args.dense,args.dense_bits)
         try:
+            p.ahead=args.prefetch
+            warm=p.warm() if args.warm else (0,0)
             ids=tok.encode(prompt).ids
             data=Next(p,batch=args.prefill=='batch').generate(ids,args.tokens,args.tag,tok)
             data.update(validation=p.check(),check_seconds=p.seconds['check'],pack_count=p.packs,expert_bytes=PACKED,explicit_cuda_bytes=p.g.allocated,bonus=args.bonus,
                 dense=args.dense,dense_bits=args.dense_bits,dense_check=p.dense.check() if p.dense else {},
+                prefetch_guesses=args.prefetch,prefetch=p.ahead_log,prefetch_count=dict(p.ahead_count),warm_experts=warm[0],warm_seconds=warm[1],
                 prefill=args.prefill,prefill_group=p.batch if args.prefill=='batch' else 1)
             Path(args.tag+'.json').write_text(json.dumps(data,indent=2))
         finally:
