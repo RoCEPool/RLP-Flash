@@ -4,6 +4,8 @@ from cache import *
 LEVELS={'none':[],
     'in':['linear_attn.in_proj_qkvz.weight'],
     'linear':['linear_attn.in_proj_qkvz.weight','linear_attn.out_proj.weight'],
+    # fused: the same two matrices as linear, and the recurrence between them also runs on the GPU.
+    'fused':['linear_attn.in_proj_qkvz.weight','linear_attn.out_proj.weight'],
     'all':['linear_attn.in_proj_qkvz.weight','linear_attn.out_proj.weight','self_attn.q_proj.weight','self_attn.o_proj.weight']}
 def pack_np(v,bits):
     v=np.ascontiguousarray(v,np.float32).reshape(-1,64)
@@ -43,6 +45,69 @@ class Dense:
             self.hy,self.y=g.pin(g.batch*12288*4)
             self.dx,self.dy=g.alloc(g.batch*4096*4),g.alloc(g.batch*12288*4)
             self.fn=g.dense4 if bits==4 else g.dense8
+        self.fused=level=='fused'
+        if self.fused:self.fuse()
+    def fuse(self):
+        """Per linear-attention layer on the GPU: convolution history, recurrent state and the small FP32 tensors the recurrence reads."""
+        g=self.g
+        self.layers=[l for l in range(48) if (l+1)%4]
+        self.index={l:i for i,l in enumerate(self.layers)}
+        n=len(self.layers)
+        def device(a):
+            a=np.ascontiguousarray(a,np.float32)
+            d=g.alloc(a.nbytes)
+            g.call('cuMemcpyHtoD_v2',P(d),P(a.ctypes.data),S(a.nbytes))
+            return d
+        def w(k):return np.stack([get(f'model.layers.{l}.linear_attn.{k}') for l in self.layers])
+        self.cw=device(w('conv1d.weight')[:,:,0])
+        self.baw=device(w('in_proj_ba.weight'))
+        self.A,self.dt,self.nw=device(w('A_log')),device(w('dt_bias')),device(w('norm.weight'))
+        self.conv=g.alloc(n*8192*16)
+        self.S=g.alloc(n*32*128*128*4)
+        self.dq,self.dba,self.dco=self.dy,g.alloc(g.batch*64*4),g.alloc(8192*4)
+        self.dh,self.dout=g.alloc(g.batch*4096*4),g.alloc(g.batch*2048*4)
+        self.zero()
+    def zero(self):
+        g,n=self.g,len(self.layers)
+        g.call('cuMemsetD32_v2',P(self.conv),0,S(n*8192*4))
+        g.call('cuMemsetD32_v2',P(self.S),0,S(n*32*128*128))
+    def save(self):
+        """Copies of the convolution history and recurrent state, for a rollback."""
+        n=len(self.layers)
+        conv,state=np.empty((n,8192,4),np.float32),np.empty((n,32,128,128),np.float32)
+        self.g.call('cuMemcpyDtoH_v2',P(conv.ctypes.data),P(self.conv),S(conv.nbytes))
+        self.g.call('cuMemcpyDtoH_v2',P(state.ctypes.data),P(self.S),S(state.nbytes))
+        return conv,state
+    def load(self,saved):
+        conv,state=saved
+        self.g.call('cuMemcpyHtoD_v2',P(self.conv),P(conv.ctypes.data),S(conv.nbytes))
+        self.g.call('cuMemcpyHtoD_v2',P(self.S),P(state.ctypes.data),S(state.nbytes))
+    def linear(self,l,x):
+        """Linear attention of layer l for the rows of x, in order: projection, recurrence, projection. One wait per batch."""
+        g,i=self.g,self.index[l]
+        p=f'model.layers.{l}.linear_attn.'
+        win,wout=self.at[p+'in_proj_qkvz.weight'][0],self.at[p+'out_proj.weight'][0]
+        x=np.ascontiguousarray(x,np.float32).reshape(-1,2048)
+        out=np.empty((len(x),2048),np.float32)
+        tick=time.perf_counter()
+        def launch(fn,grid,block,*args):
+            g.call('cuLaunchKernel',fn,grid[0],grid[1],1,block,1,1,0,None,(P*len(args))(*[c.addressof(v) for v in args]),None)
+        for a in range(0,len(x),g.batch):
+            part=x[a:a+g.batch]
+            n=len(part)
+            c.memmove(self.x,part.ctypes.data,part.nbytes)
+            g.call('cuMemcpyHtoDAsync_v2',P(self.dx),P(self.x),S(part.nbytes),None)
+            launch(self.fn,(3072,n),128,P(win),P(self.dx),P(self.dq),I(2048),I(12288),I(12288*2048//64))
+            launch(g.small,(1,n),64,P(self.baw+i*64*2048*4),P(self.dx),P(self.dba),I(2048))
+            for t in range(n):
+                launch(g.conv,(64,1),128,P(self.dq),P(self.conv+i*8192*16),P(self.cw+i*8192*16),P(self.dco),I(t))
+                launch(g.state,(32,1),128,P(self.dco),P(self.dba),P(self.dq),P(self.S+i*32*128*128*4),P(self.A+i*128),P(self.dt+i*128),P(self.nw+i*512),P(self.dh),I(t))
+            launch(self.fn,(512,n),128,P(wout),P(self.dh),P(self.dout),I(4096),I(2048),I(2048*4096//64))
+            g.call('cuMemcpyDtoHAsync_v2',P(self.y),P(self.dout),S(n*2048*4),None)
+            g.call('cuCtxSynchronize')
+            c.memmove(out[a:a+n].ctypes.data,self.y,n*2048*4)
+        self.seconds+=time.perf_counter()-tick
+        return out
     def packed(self,k):
         f=self.folder/k
         n=meta[k][2]//2

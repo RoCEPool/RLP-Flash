@@ -240,6 +240,44 @@ if __name__=='__main__':
     run.STORE.close()
     print(f'shared matrices through the packed path: batch and single-token agree; INT8 against FP32 after 4 layers {gap:.4f}')
 
+    # The recurrence kernels in q4.cu, written out in NumPy index for index, against Next.recur over several tokens.
+    sig=model.sig
+    def conv_kernel(qkvz,c,w):
+        ch=np.arange(8192)
+        x=np.where(ch<2048,qkvz[np.clip(ch//128,0,15)*768+ch%128],np.where(ch<4096,qkvz[np.clip((ch-2048)//128,0,15)*768+128+(ch-2048)%128],
+            qkvz[np.clip((ch-4096)//256,0,15)*768+256+(ch-4096)%256]))
+        a1,b1,d1=c[:,1].copy(),c[:,2].copy(),c[:,3].copy()
+        c[:,0],c[:,1],c[:,2],c[:,3]=a1,b1,d1,x
+        t=a1*w[:,0]+b1*w[:,1]+d1*w[:,2]+x*w[:,3]
+        return t*sig(t)
+    def state_kernel(co,ba,qkvz,S,A,dt,nw):
+        y=np.empty((32,128),np.float32)
+        for h in range(32):
+            g=h//2
+            qc,kc=co[g*128:g*128+128],co[2048+g*128:2048+g*128+128]
+            nq,nk=1/np.sqrt(1e-6+(qc*qc).sum()),1/np.sqrt(1e-6+(kc*kc).sum())
+            decay=np.exp(-np.exp(A[h])*np.log1p(np.exp(ba[g*4+2+h%2]+dt[h])))
+            delta=(co[4096+h*128:4096+h*128+128]-decay*nk*(kc@S[h]))*sig(ba[g*4+h%2])
+            S[h]=decay*S[h]+np.outer(kc*nk,delta)
+            acc=(qc@S[h])*nq*0.08838834764831845
+            z=qkvz[g*768+512+(h%2)*128:g*768+512+(h%2)*128+128]
+            y[h]=acc/np.sqrt((acc*acc).sum()/128+1e-6)*nw*z*sig(z)
+        return y.ravel()
+    net=model.Next(type('P',(),{})(),False)
+    wl=lambda k:get('model.layers.0.linear_attn.'+k)
+    c0,S0=np.zeros((8192,4),np.float32),np.zeros((32,128,128),np.float32)
+    worst=0
+    for step in range(6):
+        qkvz,ba=rng.standard_normal(12288).astype(np.float32),rng.standard_normal(64).astype(np.float32)
+        want=net.recur(0,qkvz,ba,wl)
+        got=state_kernel(conv_kernel(qkvz,c0,wl('conv1d.weight')[:,0]),ba,qkvz,S0,wl('A_log'),wl('dt_bias'),wl('norm.weight'))
+        worst=max(worst,float(np.abs(got-want).max()/np.abs(want).max()))
+    assert worst<1e-4 and np.abs(S0-net.state[0]).max()/np.abs(S0).max()<1e-4 and np.abs(c0-net.conv[0]).max()<1e-6,worst
+    print(f'recurrence kernel layout: six tokens match Next.recur to {worst:.1e}')
+    del net,c0,S0
+    weights.cache_clear()
+    gc.collect()
+
     # Prefill while typing: chunked feeding with a correction in the middle must end in the same state as one pass at Enter.
     from session import Session
     class Chars:

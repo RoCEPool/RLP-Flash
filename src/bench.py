@@ -88,6 +88,24 @@ def ahead(stamp,tokens):
             f"{'yes' if all(x['tokens']==rows[0][0]['tokens'] for x in v) else 'NO'} |")
     Path(f'ahead-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     print('\n'.join(lines))
+def fused(stamp,tokens):
+    """Recurrence on the CPU (linear) against on the GPU (fused). Orders alternate because the laptop alternates between two speeds."""
+    import statistics
+    rows={}
+    for i,order in enumerate((('linear','fused'),('fused','linear'),('fused','linear'),('linear','fused')),1):
+        for level in order:
+            print('running',level,i,flush=True)
+            rows.setdefault(level,[]).append(one(stamp,'capital','The capital of France is',False,f'batch-{level}-{i}',tokens,['--cap','0','--dense',level,'--warm']))
+            Path(f'fused-{stamp}.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False),encoding='utf-8')
+    med=lambda v,f:statistics.median(f(r) for r in v)
+    lines=['| Recurrence | Slots | Decode tokens/s, four runs | Median | First token (s) | Load (s) | GPU hits | Expert MB/token | cpu | shared kernels | expert kernels | upload | Same tokens |','|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|']
+    for level,v in rows.items():
+        r=v[0]
+        s=lambda key:med(v,lambda x:x['decode_stages_per_token'].get(key,0))
+        lines.append(f"| {level} | {r['slots']} | {', '.join(f'{x['decode_tps']:.2f}' for x in v)} | {med(v,lambda x:x['decode_tps']):.2f} | {med(v,lambda x:x['ttft']):.2f} | {med(v,lambda x:x['load']):.2f} | "
+            f"{r['gpu_hit_pct']:.2f}% | {r['upload_MB_per_token']:.1f} | {s('cpu'):.3f} | {s('dense'):.3f} | {s('gpu'):.3f} | {s('upload'):.3f} | {'yes' if all(x['tokens']==rows['linear'][0]['tokens'] for x in v) else 'NO'} |")
+    Path(f'fused-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    print('\n'.join(lines))
 def typing(stamp,tokens):
     """First token after Enter: whole prompt at Enter, the same with the expert pack in RAM, and prefill while typing."""
     import statistics
@@ -114,10 +132,14 @@ if __name__=='__main__':
     ap.add_argument('--base',action='store_true',help='default prompt only, offline, no downloads')
     ap.add_argument('--tokens',type=int,default=12)
     ap.add_argument('--prefetch',action='store_true',help='compare numbers of prefetch guesses per layer')
+    ap.add_argument('--fused',action='store_true',help='recurrence on the CPU against on the GPU')
     ap.add_argument('--typing',action='store_true',help='first token after Enter with and without prefill while typing')
     ap.add_argument('--sweep',action='store_true',help='compare GPU memory splits instead of prefill modes')
     args=ap.parse_args()
     stamp=time.strftime('%Y%m%d-%H%M%S')
+    if args.fused:
+        fused(stamp,args.tokens)
+        raise SystemExit
     if args.prefetch:
         ahead(stamp,args.tokens)
         raise SystemExit
