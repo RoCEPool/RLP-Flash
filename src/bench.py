@@ -158,6 +158,44 @@ def validate(stamp,budget):
     result['total_fetched']=count()-start
     note()
     print('done, fetched',result['total_fetched'],flush=True)
+def extended(stamp):
+    """Everything offline on the full expert pack: unseen prompts, a long prompt, a long answer, Chinese and Japanese, typing."""
+    fused=['--cap','0','--dense','fused','--warm']
+    off={'RLP_MAX_FETCH':'0'}
+    result={}
+    def note():Path(f'extended-{stamp}.json').write_text(json.dumps(result,indent=2,ensure_ascii=False),encoding='utf-8')
+    def step(label,fn):
+        print(time.strftime('%H:%M:%S'),label,flush=True)
+        try:r=fn()
+        except Exception as e:r=dict(error=str(e))
+        result.setdefault(label,[]).append(r)
+        note()
+    def typed(name,prompt,mode):
+        tag=f'typed-{stamp}-{name}-{mode}-{len(result.get(f"{name} typed-{mode}",[]))}'
+        with open(tag+'.log','w',encoding='utf-8') as log:
+            text=Path(tag+'.prompt.txt')
+            text.write_text(prompt,encoding='utf-8')
+            code=subprocess.call([sys.executable,'-B','typed.py','--tag',tag,'--tokens','4','--mode',mode,'--prompt',prompt],stdout=log,stderr=subprocess.STDOUT,env={**os.environ,**off})
+        if code:raise RuntimeError(f'{tag} failed')
+        return load(tag)
+    paper='List three everyday uses of a paperclip.'
+    water='What is the boiling point of water at sea level, and why does it change on a mountain?'
+    zh='用两句话解释为什么天空是蓝色的。'
+    ja='日本の首都はどこですか。理由も一文で説明してください。'
+    for i in (1,2):step('paperclip',lambda:one(stamp,'paperclip',paper,True,f'batch-{i}',24,fused,off))
+    step('water',lambda:one(stamp,'water',water,True,'batch-1',24,fused,off))
+    step('paperclip no warm',lambda:one(stamp,'paperclip',paper,True,'batch-cold',24,fused[:-1],off))
+    step('chinese',lambda:one(stamp,'zh',zh,True,'batch-1',24,fused,off))
+    step('chinese reference',lambda:one(stamp,'zh',zh,True,'batch-ref',24,['--cap','0','--warm'],off))
+    step('japanese',lambda:one(stamp,'ja',ja,True,'batch-1',24,fused,off))
+    step('long answer',lambda:one(stamp,'sky',SCENES[0][1],True,'batch-128',128,fused,off))
+    step('long answer prefetch10',lambda:one(stamp,'sky',SCENES[0][1],True,'batch-128-ahead',128,fused+['--prefetch','10'],off))
+    step('long prompt',lambda:one(stamp,'long',LONG,True,'batch-1',24,fused,off))
+    step('long prompt',lambda:one(stamp,'long',LONG,True,'batch-2',24,fused,off))
+    step('long prompt seq prefill',lambda:one(stamp,'long',LONG,True,'seq-1',24,fused,off))
+    for mode in ('enter','typing','enter','typing'):step(f'water typed-{mode}',lambda:typed('water',water,mode))
+    step('long typed-typing',lambda:typed('long',LONG,'typing'))
+    print('done',flush=True)
 def typing(stamp,tokens):
     """First token after Enter: whole prompt at Enter, the same with the expert pack in RAM, and prefill while typing."""
     import statistics
@@ -184,6 +222,7 @@ if __name__=='__main__':
     ap.add_argument('--base',action='store_true',help='default prompt only, offline, no downloads')
     ap.add_argument('--tokens',type=int,default=12)
     ap.add_argument('--prefetch',action='store_true',help='compare numbers of prefetch guesses per layer')
+    ap.add_argument('--extended',action='store_true',help='offline checks on the full expert pack: unseen, long, Chinese, Japanese, typing')
     ap.add_argument('--validate',action='store_true',help='other prompts, a longer answer and a longer prompt; downloads experts')
     ap.add_argument('--budget',type=int,default=9800,help='most experts --validate may download, 6 MiB each')
     ap.add_argument('--fused',action='store_true',help='recurrence on the CPU against on the GPU')
@@ -191,6 +230,9 @@ if __name__=='__main__':
     ap.add_argument('--sweep',action='store_true',help='compare GPU memory splits instead of prefill modes')
     args=ap.parse_args()
     stamp=time.strftime('%Y%m%d-%H%M%S')
+    if args.extended:
+        extended(stamp)
+        raise SystemExit
     if args.validate:
         validate(stamp,args.budget)
         raise SystemExit

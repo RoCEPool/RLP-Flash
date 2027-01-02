@@ -68,7 +68,7 @@ class Emulated(run.Pool):
         self.launches=0
         class G:name='emulated';allocated=0
         self.g=G()
-    def upload(self,slot,b):self.vram[slot]=b
+    def upload(self,slot,b):self.vram[slot]=bytes(b)
     def victim(self,protect):
         want=min((v for v in self.gcache if v not in protect),key=lambda v:(self.priority[v],self.since[v]))
         got=super().victim(protect)
@@ -96,8 +96,8 @@ class Guessing(Emulated):
         for i in mixed[:9]:
             k=l*512+i
             if k not in self.host:
-                if len(self.host)>=self.limit:self.host.popitem(last=False)
-                self.host[k]=run.lookup(k)[0]
+                run.lookup(k)
+                self.host.add(k)
         return super().prefetch(l,mixed)
 def generate(tag,prompt,tokens,batch,cap,ahead=0,host=None):
     run.STORE=Store(QDIR,PACKED,reserve=0)
@@ -127,22 +127,23 @@ def residency(tag):
 if __name__=='__main__':
     # Every expert the model asks for exists: write it to the legacy one-file layout or serve it as a packed read.
     def lookup(k):
-        b=run.STORE.read(k)
-        if b is None:
-            b=expert(k)
-            run.STORE.add(k,b)
-        return b,'ssd'
+        if k not in run.STORE:run.STORE.add(k,expert(k))
+        run.STORE.touch(run.STORE.pos[k])
+        return None,'ssd'
     run.lookup=lookup
 
     # 1. Legacy files written by 0.6 are adopted into the pack on start.
     QDIR.mkdir(parents=True)
     for k in (7,600,24575):(QDIR/str(k)).write_bytes(expert(k))
     s=Store(QDIR,PACKED,reserve=0)
-    assert s.ingested==3 and s.read(600)==expert(600) and s.read(5) is None
+    assert s.ingested==3 and s.read(600)==expert(600) and s.read(5) is None and bytes(s.view(600))==expert(600)
+    s.add(9,expert(9))
+    assert bytes(s.view(9))==expert(9) and bytes(s.view(7))==expert(7)
+    s.touch(0,4)
     s.close()
     with open(QDIR/'experts.pack','ab') as f:f.write(b'x'*100)          # torn tail from a crash
     s=Store(QDIR,PACKED,reserve=0)
-    assert len(s)==3 and s.ingested==0 and s.read(24575)==expert(24575)
+    assert len(s)==4 and s.ingested==0 and s.read(24575)==expert(24575)
     s.close()
     print('store: adopt, reopen and torn-tail recovery ok')
 
@@ -287,8 +288,9 @@ if __name__=='__main__':
         final='ab cd ef'
         one=Session(Emulated(th,240,100),Chars())
         ref=one.finish(final)
-        one.pool.warm(300)
-        assert len(one.pool.host)==300
+        n,_=one.pool.warm(wait=True)
+        assert n==len(run.STORE) and one.pool.host>=set(run.STORE.pos)
+        one.pool.warmers.shutdown()
         s=Session(Emulated(th,240,100),Chars())
         fed=[]
         for typed in ('a','ab ','ab c','ab cx ','ab cx e','ab cd ','ab cd e','ab cd ef'):

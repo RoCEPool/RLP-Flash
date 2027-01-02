@@ -15,3 +15,4 @@ src/sweep-*
 src/ahead-*
 src/fused-*
 src/validate-*
+src/extended-*

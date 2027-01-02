@@ -7,8 +7,10 @@ from dense import Dense,LEVELS
 import argparse,heapq
 STORE=None
 def lookup(k):
-    b=STORE.read(k)
-    if b is not None:return b,'ssd'
+    """Bring one expert within reach of the GPU. A packed expert is read into the file cache; a missing one is downloaded raw."""
+    if k in STORE:
+        STORE.touch(STORE.pos[k])
+        return None,'ssd'
     return retrieve(k)
 
 class Pool:
@@ -16,9 +18,10 @@ class Pool:
         self.threads=threads
         self.dense=None
         self.open(cap,dense,bits)
-        # Host tier: packed experts kept in RAM. Moving one to the GPU costs under a millisecond.
-        self.limit=4096
-        self.host=OrderedDict()
+        # Host tier: the memory-mapped expert pack, kept in RAM by the operating system's file cache.
+        # host holds the experts this process has read, so they can go to the GPU without a disk wait.
+        self.host=set()
+        self.warmers=None
         self.gcache={}
         self.stats=Counter()
         self.freq=Counter()
@@ -65,8 +68,9 @@ class Pool:
         h=self.ring[self.turn]
         self.turn=(self.turn+1)%len(self.ring)
         self.queued+=1
-        c.memmove(h,b,PACKED)
+        c.memmove(h,self.source(b),PACKED)
         g.call('cuMemcpyHtoDAsync_v2',P(self.base+slot*PACKED),P(h),S(PACKED),None)
+    def source(self,b):return b.ctypes.data if isinstance(b,np.ndarray) else b
     def run(self,x,slots):
         out=execute(self,x,slots)
         self.queued=0
@@ -79,9 +83,12 @@ class Pool:
         put=[]
         for k in keys:
             if k in self.gcache:continue
-            b=self.host.get(k)
-            if b is None:
+            if k not in self.host:
+                # Not read yet: start the disk read now so a later guess or the request itself finds it in RAM.
                 if k in STORE and k not in self.early:
+                    for old in [o for o,f in self.early.items() if f.done()]:
+                        self.host.add(old)
+                        del self.early[old]
                     if len(self.early)>256:self.early.clear()
                     self.early[k]=self.threads.submit(lookup,k)
                 continue
@@ -89,7 +96,7 @@ class Pool:
             else:slot=self.gcache.pop(self.victim(protect))
             self.gcache[k]=slot
             self.since[k]=len(self.trace)*10-1+len(put)/100
-            self.upload(slot,b)
+            self.upload(slot,STORE.view(k))
             self.priority[k]=(len(self.trace)+self.bonus*min(self.freq[k],3),-10-len(put))
             heapq.heappush(self.heap,(self.priority[k],self.since[k],k))
             self.fresh.add(k)
@@ -99,15 +106,21 @@ class Pool:
             self.ahead_count['uploads']+=len(put)
         self.seconds['prefetch']+=time.perf_counter()-t
     def pack(self,b):return pack(self.g,b)
-    def close(self):self.g.call('cuCtxDestroy_v2',self.g.ctx)
-    def warm(self,limit=12288):
-        """Read the expert pack into the host tier up front, so a GPU miss never waits for the disk."""
+    def close(self):
+        if self.warmers:self.warmers.shutdown(wait=True,cancel_futures=True)
+        self.g.call('cuCtxDestroy_v2',self.g.ctx)
+    def warm(self,wait=False):
+        """Read the whole expert pack into the file cache on background threads, in file order. Returns at once unless wait is set."""
         t=time.perf_counter()
-        self.limit=max(self.limit,limit)
-        room=self.limit-len(self.host)
-        keys=[k for k in reversed(list(STORE.pos)) if k not in self.host][:max(room,0)]
-        for k,b in zip(keys,self.threads.map(STORE.read,keys)):self.host[k]=b
-        return len(keys),time.perf_counter()-t
+        order=sorted(STORE.pos,key=STORE.pos.get)
+        def chunk(keys):
+            STORE.touch(STORE.pos[keys[0]],len(keys))
+            self.host.update(keys)
+        if self.warmers is None:self.warmers=ThreadPoolExecutor(4)
+        jobs=[self.warmers.submit(chunk,order[a:a+64]) for a in range(0,len(order),64)]
+        if wait:
+            for j in jobs:j.result()
+        return len(order),time.perf_counter()-t
     def step(self,l,selected,x):
         return self.group(l,[selected],x[None])[0]
     def step_batch(self,l,selected,x):
@@ -123,8 +136,7 @@ class Pool:
         for keys in rows:
             assert len(set(keys))==10
             for k in keys:
-                if k in self.host:self.host.move_to_end(k)
-                elif k not in self.gcache and k not in jobs:jobs[k]=self.early.pop(k,None) or self.threads.submit(lookup,k)
+                if k not in self.host and k not in self.gcache and k not in jobs:jobs[k]=self.early.pop(k,None) or self.threads.submit(lookup,k)
         slots=[]
         for keys in rows:
             sources=[]
@@ -140,23 +152,20 @@ class Pool:
                         t=clock()
                         b,src=jobs.pop(k).result()
                         self.seconds['read']+=clock()-t
-                        if len(b)==E:
+                        if b is not None:
                             t=clock()
-                            b=self.pack(b)
-                            STORE.add(k,b)
+                            STORE.add(k,self.pack(b))
                             self.packs+=1
                             if self.packs%200==0:print('fetched and packed',self.packs,'experts',time.strftime('%H:%M:%S'),flush=True)
                             self.seconds['pack']+=clock()-t
-                        assert len(b)==PACKED
-                        if len(self.host)>=self.limit:self.host.popitem(last=False)
-                        self.host[k]=b
+                        self.host.add(k)
                     else:src='dram'
                     if len(self.gcache)<self.capacity:slot=len(self.gcache)
                     else:slot=self.gcache.pop(self.victim(protect))
                     self.gcache[k]=slot
                     self.since[k]=len(self.trace)*10+rank
                     t=clock()
-                    self.upload(slot,self.host[k])
+                    self.upload(slot,STORE.view(k))
                     self.seconds['upload']+=clock()-t
                 self.freq[k]+=1
                 self.priority[k]=(len(self.trace)+self.bonus*min(self.freq[k]-1,3),-rank)
@@ -171,7 +180,7 @@ class Pool:
         self.seconds['gpu']+=clock()-t
         if len(self.samples)==l:
             # One routed expert per layer is recomputed in NumPy after generation, off the first-token path.
-            self.samples.append((self.host[rows[0][0]],x[0].copy(),out[0,0].copy()))
+            self.samples.append((bytes(STORE.view(rows[0][0])),x[0].copy(),out[0,0].copy()))
         return out
     def victim(self,protect):
         held=[]
@@ -223,7 +232,8 @@ def main(argv=None):
         p=Pool(th,args.cap,args.bonus,args.dense,args.dense_bits)
         try:
             p.ahead=args.prefetch
-            warm=p.warm() if args.warm else (0,0)
+            # Waits, so that the timings that follow are not mixed with the background read.
+            warm=p.warm(wait=True) if args.warm else (0,0)
             ids=tok.encode(prompt).ids
             data=Next(p,batch=args.prefill=='batch').generate(ids,args.tokens,args.tag,tok)
             data.update(validation=p.check(),check_seconds=p.seconds['check'],pack_count=p.packs,expert_bytes=PACKED,explicit_cuda_bytes=p.g.allocated,bonus=args.bonus,

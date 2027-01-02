@@ -1,5 +1,5 @@
 """Append-only pack of INT4 experts. One file, fixed-size records, one open handle per reader thread."""
-import os,shutil,threading
+import mmap,os,shutil,threading
 import numpy as np
 class Store:
     def __init__(self,folder,size,reserve=9_000_000_000):
@@ -19,6 +19,9 @@ class Store:
         self.pos={int(k):i for i,k in enumerate(keys[:n])}
         self.data=open(self.pack,'ab')
         self.keys=open(self.index,'ab')
+        self.maps=[]
+        self.mapped=0
+        self.arr=None
         self.ingested=self.ingest()
     def ingest(self):
         """Adopt experts saved one file each by 0.6. The old files are left in place."""
@@ -39,6 +42,28 @@ class Store:
         b=f.read(self.size)
         if len(b)!=self.size:raise IOError(('short expert read',k,len(b)))
         return b
+    def view(self,k):
+        """The packed expert as a window on the memory-mapped pack. No copy: the operating system's file cache is the RAM tier."""
+        i=self.pos[k]
+        if i>=self.mapped:
+            f=open(self.pack,'rb')
+            m=mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ)
+            self.maps.append((f,m))
+            self.arr=np.frombuffer(m,np.uint8)
+            self.mapped=len(self.arr)//self.size
+        return self.arr[i*self.size:(i+1)*self.size]
+    def touch(self,first,count=1):
+        """Read records first..first+count-1 so that their pages are in the file cache. Safe from any thread."""
+        f=getattr(self.local,'f',None)
+        if f is None:f=self.local.f=open(self.pack,'rb',buffering=0)
+        buf=getattr(self.local,'buf',None)
+        if buf is None:buf=self.local.buf=bytearray(8*self.size)
+        f.seek(first*self.size)
+        left=count*self.size
+        while left>0:
+            n=f.readinto(memoryview(buf)[:min(left,len(buf))])
+            if not n:raise IOError(('short expert read',first))
+            left-=n
     def add(self,k,b):
         assert len(b)==self.size
         with self.lock:
@@ -52,3 +77,8 @@ class Store:
     def close(self):
         self.data.close()
         self.keys.close()
+        self.arr=None
+        for f,m in self.maps:
+            try:m.close()
+            except BufferError:pass
+            f.close()

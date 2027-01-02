@@ -1,6 +1,6 @@
 """Interactive RLP-Flash. The prompt is prefilled while you type; Enter only has the last word left to run.
 
-python chat.py                     speed profile: linear-attention projections on the GPU, INT4
+python chat.py                     speed profile: linear attention on the GPU, INT4
 python chat.py --dense none        0.6 numerics
 Ctrl+C or an empty line quits.
 """
@@ -8,7 +8,7 @@ import argparse,queue,sys,threading
 import run
 from run import *
 from session import Session
-def start(dense='linear',bits=4,cap=0,online=False,warm=True):
+def start(dense='fused',bits=4,cap=0,online=False,warm=True,wait=False):
     """Everything that can happen before a prompt exists: GPU pool, shared weights, expert pack in RAM."""
     if not online:os.environ['RLP_OFFLINE']='1'
     run.STORE=Store(QDIR,PACKED)
@@ -16,7 +16,7 @@ def start(dense='linear',bits=4,cap=0,online=False,warm=True):
     pool=Pool(threads,cap,100,dense,bits)
     from next import preload
     info=dict(slots=pool.capacity,dense=dense,dense_bits=bits,load_seconds=preload(threads,pool.dense.at if pool.dense else ()))
-    if warm:info['warm_experts'],info['warm_seconds']=pool.warm()
+    if warm:info['warm_experts'],info['warm_seconds']=pool.warm(wait)
     return pool,Tokenizer.from_file('tokenizer.json'),info
 def replay(q,text,cps,answered):
     """Stand-in for the keyboard: types text at cps characters a second, presses Enter, and quits with an empty line once the answer is out."""
@@ -33,7 +33,7 @@ def keyboard(q):
         else:q.put(ch)
 if __name__=='__main__':
     ap=argparse.ArgumentParser()
-    ap.add_argument('--dense',choices=list(LEVELS),default='linear')
+    ap.add_argument('--dense',choices=list(LEVELS),default='fused')
     ap.add_argument('--dense-bits',type=int,choices=[4,8],default=4)
     ap.add_argument('--cap',type=int,default=0)
     ap.add_argument('--online',action='store_true',help='download experts that are not cached yet')
