@@ -191,7 +191,7 @@ class Next:
             row=dict(step=i,token=token,seconds=seconds,requests=dict(pool.stats-before),
                      prefetched=getattr(pool,'ahead_count',{}).get('uploads',0)-sent,top5=np.argsort(-logits)[:5].tolist(),top5_logits=np.sort(logits)[:-6:-1].tolist(),stages=stages)
             rows.append(row)
-            report=dict(gpu=pool.g.name,capacity=pool.capacity,dram_slots=pool.limit,model_bytes=size,
+            report=dict(gpu=pool.g.name,capacity=pool.capacity,dram_slots=len(pool.host),model_bytes=size,
                 load_seconds=load,prompt=ids,tokens=result,text=tokenizer.decode(result),rows=rows,elapsed=time.perf_counter()-start)
             Path(tag+'.json').write_text(json.dumps(report,indent=2))
             Path(tag+'-trace.json').write_text(json.dumps(pool.trace))

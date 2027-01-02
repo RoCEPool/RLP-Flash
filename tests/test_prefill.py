@@ -58,9 +58,6 @@ def expert(k):
 weights=functools.lru_cache(48)(unpack)
 class Emulated(run.Pool):
     """GPU slots held in a dict. Same bookkeeping as the CUDA pool."""
-    def __init__(self,*a):
-        super().__init__(*a)
-        self.limit=300
     def open(self,cap,dense='none',bits=4):
         self.capacity=cap=min(cap,400)
         self.batch=min(64,cap//10)
