@@ -84,3 +84,57 @@ extern "C" __global__ void dense8(const byte* w,const float* x,float* y,int cols
     float s=dot8(w,2*groups,i*cols,x+t*cols,cols);
     if(threadIdx.x%32==0)y[t*rows+i]=s;
 }
+// Linear attention on the GPU. Layouts follow Next.recur in next.py.
+__device__ float sigm(float x){x=fminf(fmaxf(x,-80.f),80.f);return 1.f/(1.f+expf(-x));}
+// y = W @ x for a small FP32 matrix of 64 rows. One thread per row, one token per blockIdx.y.
+extern "C" __global__ void small(const float* w,const float* x,float* y,int cols){
+    int r=threadIdx.x,t=blockIdx.y;
+    float s=0;
+    for(int j=0;j<cols;j++)s+=w[r*cols+j]*x[t*cols+j];
+    y[t*64+r]=s;
+}
+// Depthwise causal convolution of width 4 over the q, k and v channels of token t, then SiLU.
+// c keeps the last four inputs of each of the 8192 channels.
+extern "C" __global__ void conv(const float* qkvz,float* c,const float* w,float* out,int t){
+    int ch=blockIdx.x*128+threadIdx.x;
+    const float* in=qkvz+t*12288;
+    float x;
+    if(ch<2048)x=in[(ch/128)*768+ch%128];
+    else if(ch<4096)x=in[((ch-2048)/128)*768+128+(ch-2048)%128];
+    else x=in[((ch-4096)/256)*768+256+(ch-4096)%256];
+    float* p=c+ch*4;
+    float a=p[1],b=p[2],d=p[3];
+    p[0]=a;p[1]=b;p[2]=d;p[3]=x;
+    float s=a*w[ch*4]+b*w[ch*4+1]+d*w[ch*4+2]+x*w[ch*4+3];
+    out[ch]=s*sigm(s);
+}
+// One head per block, one state column per thread. S[h][i][j] is decayed, updated with the delta rule and read out.
+extern "C" __global__ void state(const float* co,const float* ba,const float* qkvz,float* S,const float* A,const float* dt,const float* nw,float* y,int t){
+    __shared__ float sh[128];
+    int h=blockIdx.x,j=threadIdx.x,g=h/2;
+    const float* qc=co+g*128;
+    const float* kc=co+2048+g*128;
+    ba+=t*64;
+    float nq=1e-6f,nk=1e-6f;
+    for(int i=0;i<128;i++){nq+=qc[i]*qc[i];nk+=kc[i]*kc[i];}
+    nq=rsqrtf(nq);nk=rsqrtf(nk);
+    float step=ba[g*4+2+h%2]+dt[h];
+    float decay=expf(-expf(A[h])*(step>20.f?step:log1pf(expf(step))));
+    float* s=S+h*16384+j;
+    float sk=0;
+    for(int i=0;i<128;i++)sk+=s[i*128]*kc[i];
+    float delta=(co[4096+h*128+j]-decay*nk*sk)*sigm(ba[g*4+h%2]);
+    float acc=0;
+    for(int i=0;i<128;i++){
+        float v=decay*s[i*128]+kc[i]*nk*delta;
+        s[i*128]=v;
+        acc+=v*qc[i];
+    }
+    acc*=nq*0.08838834764831845f;
+    sh[j]=acc*acc;
+    __syncthreads();
+    float m=0;
+    for(int i=0;i<128;i++)m+=sh[i];
+    float z=qkvz[t*12288+g*768+512+(h%2)*128+j];
+    y[t*4096+h*128+j]=acc*rsqrtf(m/128.f+1e-6f)*nw[j]*z*sigm(z);
+}

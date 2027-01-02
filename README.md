@@ -66,6 +66,15 @@ Measured on the tested ThinkPad with the default prompt, offline. Output token I
 
 Packed shared matrices differ from BF16 by about 4% of the output norm at INT4 and 0.2% at INT8. They changed a few routes on this prompt, so a prompt cached by an earlier run may fetch some experts again. Moving the attention projections as well (`--dense all`) was slower than `linear`. The default stays `--dense none` with 1,920 slots.
 
+**Recurrence on the GPU.** `--dense fused` also runs the linear-attention recurrence on the GPU, between its two projections, with the convolution history and recurrent state kept in GPU memory. With `--cap 0 --warm`, four runs each in alternating order:
+
+| Recurrence | Expert slots | Decode tokens/s | Median | First token (s) | Decode GPU hits | Expert MB/token |
+|---|---:|---|---:|---:|---:|---:|
+| CPU (`--dense linear`) | 1,490 | 1.53, 1.56, 1.77, 1.79 | 1.66 | 2.26 | 61.59% | 308.1 |
+| GPU (`--dense fused`) | 1,424 | 1.89, 2.04, 2.05, 2.15 | 2.04 | 1.90 | 59.92% | 321.5 |
+
+The GPU recurrence matches NumPy on the same packed weights to about 1e-6, and `diag.py` checks that on the local GPU.
+
 **Prefill while typing.** `python chat.py` is an interactive mode. Weights, the GPU pool and the expert pack load before the first prompt, and the part of the prompt that will not change runs while the rest is still being typed. A correction rolls the state back to a snapshot. With the default prompt replayed at five characters a second, three runs each:
 
 | Mode | Prompt tokens run before Enter | First token after Enter (s) | Median |

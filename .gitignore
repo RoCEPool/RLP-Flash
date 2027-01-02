@@ -13,3 +13,4 @@ src/bench-*
 src/typed-*
 src/sweep-*
 src/ahead-*
+src/fused-*

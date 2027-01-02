@@ -24,6 +24,9 @@ class Next:
         self.pool=pool
         self.batch=batch
         self.dense=getattr(pool,'dense',None)
+        # With the recurrence on the GPU its state lives there, and a new decoder starts it from zero.
+        self.fused=bool(self.dense and getattr(self.dense,'fused',False))
+        if self.fused:self.dense.zero()
         self.conv=np.zeros((48,8192,4),np.float32)
         self.state=np.zeros((48,32,128,128),np.float32)
         self.kv=[[] for _ in range(48)]
@@ -36,6 +39,7 @@ class Next:
         if self.dense and key in self.dense.at:return self.dense.mm(key,x)
         return x@get(key).T
     def linear(self,l,x,p):
+        if self.fused:return self.dense.linear(l,x)[0]
         def w(k):return get(p+'linear_attn.'+k)
         return self.mv(p+'linear_attn.out_proj.weight',self.recur(l,self.mv(p+'linear_attn.in_proj_qkvz.weight',x),w('in_proj_ba.weight')@x,w))
     def recur(self,l,qkvz,ba,w):
@@ -55,6 +59,7 @@ class Next:
         y=y/np.sqrt(np.mean(y*y,axis=-1,keepdims=True)+1e-6)*w('norm.weight')*silu(z.reshape(32,128))
         return y.ravel()
     def linear_batch(self,l,x,p):
+        if self.fused:return self.dense.linear(l,x)
         def w(k):return get(p+'linear_attn.'+k)
         qkvz=self.mm(p+'linear_attn.in_proj_qkvz.weight',x)
         ba=x@w('in_proj_ba.weight').T
@@ -147,9 +152,10 @@ class Next:
     def logits(self,h):return get('lm_head.weight')@norm(h,get('model.norm.weight'))
     def snapshot(self):
         """State after the tokens seen so far. Attention keys and values only grow, so their length is enough."""
-        return len(self.kv[3]),self.conv.copy(),self.state.copy()
+        return len(self.kv[3]),self.conv.copy(),self.state.copy(),self.dense.save() if self.fused else None
     def restore(self,snap):
-        n,conv,state=snap
+        n,conv,state,device=snap
+        if self.fused:self.dense.load(device)
         self.conv[:]=conv
         self.state[:]=state
         for kv in self.kv:del kv[n:]
