@@ -33,7 +33,8 @@ def retrieve(k):
         else:pieces.append([f,a,n])
     b=b''.join(part(*p) for p in pieces)
     assert len(b)==E
-    save(file,b)
+    # RLP_KEEP_RAW=0 keeps only the packed expert, a quarter of the disk space.
+    if os.environ.get('RLP_KEEP_RAW','1')!='0':save(file,b)
     return b,'network'
 
 def execute(self,x,slots):

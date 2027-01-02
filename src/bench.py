@@ -106,6 +106,58 @@ def fused(stamp,tokens):
             f"{r['gpu_hit_pct']:.2f}% | {r['upload_MB_per_token']:.1f} | {s('cpu'):.3f} | {s('dense'):.3f} | {s('gpu'):.3f} | {s('upload'):.3f} | {'yes' if all(x['tokens']==rows['linear'][0]['tokens'] for x in v) else 'NO'} |")
     Path(f'fused-{stamp}.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     print('\n'.join(lines))
+SCENES=[('sky','Explain in two sentences why the sky is blue.',32,5500),
+    ('rhine','The Rhine rises in the Swiss Alps, flows north through Lake Constance and reaches the North Sea in the Netherlands. '
+     'In dry summers its level can fall so low that loaded barges cannot pass. Question: Why can barges not pass in dry summers? Answer:',12,1<<30)]
+def validate(stamp,budget):
+    """Other prompts, a longer answer and a longer prompt. Downloads at most budget experts in total and keeps only the packed form."""
+    import shutil,statistics
+    from packing import QDIR
+    count=lambda:(QDIR/'experts.idx').stat().st_size//4
+    start=count()
+    free=shutil.disk_usage(QDIR).free
+    print('experts on disk',start,'free GB',round(free/1e9,1),'download budget',budget,flush=True)
+    if free<budget*1671168+12e9:raise SystemExit('not enough free disk space for the budget')
+    result={}
+    def note():Path(f'validate-{stamp}.json').write_text(json.dumps(result,indent=2,ensure_ascii=False),encoding='utf-8')
+    def step(scene,label,fn):
+        print(time.strftime('%H:%M:%S'),scene,label,flush=True)
+        try:r=fn()
+        except Exception as e:r=dict(error=str(e))
+        result[scene].setdefault(label,[]).append(r)
+        note()
+        return r
+    fused=['--cap','0','--dense','fused','--warm']
+    keep={'RLP_KEEP_RAW':'0'}
+    for name,prompt,tokens,share in SCENES:
+        result[name]=dict(prompt=prompt)
+        left=budget-(count()-start)
+        before=count()
+        t=time.time()
+        step(name,'fetch',lambda:one(stamp,name,prompt,True,'batch-fetch',tokens,fused,{**keep,'RLP_MAX_FETCH':str(max(0,min(left,share)))}))
+        result[name]['fetched']=count()-before
+        result[name]['fetch_seconds']=time.time()-t
+        note()
+        if 'error' in result[name]['fetch'][0]:continue
+        off={'RLP_MAX_FETCH':'0'}
+        for i in (1,2):step(name,'fused',lambda:one(stamp,name,prompt,True,f'batch-fused{i}',tokens,fused,off))
+        step(name,'fused-seq-prefill',lambda:one(stamp,name,prompt,True,'seq-fused',tokens,fused,off))
+        step(name,'fused-prefetch10',lambda:one(stamp,name,prompt,True,'batch-ahead10',tokens,fused+['--prefetch','10'],off))
+        # Full-precision shared layers take slightly different routes, so the reference may fetch a few experts of its own.
+        left=budget-(count()-start)
+        step(name,'reference-fetch',lambda:one(stamp,name,prompt,True,'batch-ref0',tokens,['--cap','0','--warm'],{**keep,'RLP_MAX_FETCH':str(max(0,min(left,800)))}))
+        step(name,'reference',lambda:one(stamp,name,prompt,True,'batch-ref1',tokens,['--cap','0','--warm'],off))
+        for mode in ('enter','typing','enter','typing'):
+            def typed(mode=mode):
+                tag=f'typed-{stamp}-{name}-{mode}-{len(result[name].get("typed-"+mode,[]))}'
+                with open(tag+'.log','w',encoding='utf-8') as log:
+                    code=subprocess.call([sys.executable,'-B','typed.py','--tag',tag,'--tokens','4','--dense','fused','--mode',mode,'--prompt',prompt],stdout=log,stderr=subprocess.STDOUT,env={**os.environ,'RLP_MAX_FETCH':'0'})
+                if code:raise RuntimeError(f'{tag} failed')
+                return load(tag)
+            step(name,'typed-'+mode,typed)
+    result['total_fetched']=count()-start
+    note()
+    print('done, fetched',result['total_fetched'],flush=True)
 def typing(stamp,tokens):
     """First token after Enter: whole prompt at Enter, the same with the expert pack in RAM, and prefill while typing."""
     import statistics
@@ -132,11 +184,16 @@ if __name__=='__main__':
     ap.add_argument('--base',action='store_true',help='default prompt only, offline, no downloads')
     ap.add_argument('--tokens',type=int,default=12)
     ap.add_argument('--prefetch',action='store_true',help='compare numbers of prefetch guesses per layer')
+    ap.add_argument('--validate',action='store_true',help='other prompts, a longer answer and a longer prompt; downloads experts')
+    ap.add_argument('--budget',type=int,default=9800,help='most experts --validate may download, 6 MiB each')
     ap.add_argument('--fused',action='store_true',help='recurrence on the CPU against on the GPU')
     ap.add_argument('--typing',action='store_true',help='first token after Enter with and without prefill while typing')
     ap.add_argument('--sweep',action='store_true',help='compare GPU memory splits instead of prefill modes')
     args=ap.parse_args()
     stamp=time.strftime('%Y%m%d-%H%M%S')
+    if args.validate:
+        validate(stamp,args.budget)
+        raise SystemExit
     if args.fused:
         fused(stamp,args.tokens)
         raise SystemExit

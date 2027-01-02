@@ -145,6 +145,7 @@ class Pool:
                             b=self.pack(b)
                             STORE.add(k,b)
                             self.packs+=1
+                            if self.packs%200==0:print('fetched and packed',self.packs,'experts',time.strftime('%H:%M:%S'),flush=True)
                             self.seconds['pack']+=clock()-t
                         assert len(b)==PACKED
                         if len(self.host)>=self.limit:self.host.popitem(last=False)

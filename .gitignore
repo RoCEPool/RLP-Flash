@@ -14,3 +14,4 @@ src/typed-*
 src/sweep-*
 src/ahead-*
 src/fused-*
+src/validate-*
